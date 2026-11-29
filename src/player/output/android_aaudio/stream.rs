@@ -180,6 +180,14 @@ pub unsafe fn try_open_stream(
     if shared {
         // 共享模式走系统混音器：不设性能档（默认 NONE，省电）。
         (lib.builder_set_sharing_mode)(builder, AAUDIO_SHARING_MODE_SHARED);
+        // 标准 AudioAttributes 对齐：usage=MEDIA + contentType=MUSIC，
+        // 让系统混音器按媒体语义做路由/焦点/空间化处理（API 28+ 弱符号）。
+        if let Some(f) = lib.builder_set_usage {
+            (f)(builder, AAUDIO_USAGE_MEDIA);
+        }
+        if let Some(f) = lib.builder_set_content_type {
+            (f)(builder, AAUDIO_CONTENT_TYPE_MUSIC);
+        }
     } else {
         (lib.builder_set_sharing_mode)(builder, AAUDIO_SHARING_MODE_EXCLUSIVE);
         (lib.builder_set_performance_mode)(builder, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);

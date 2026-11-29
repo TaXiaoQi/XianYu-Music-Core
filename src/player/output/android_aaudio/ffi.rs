@@ -14,6 +14,10 @@ pub const AAUDIO_FORMAT_PCM_FLOAT: i32 = 2;
 pub const AAUDIO_FORMAT_PCM_I24_PACKED: i32 = 3;
 pub const AAUDIO_PERFORMANCE_MODE_LOW_LATENCY: i32 = 4;
 pub const AAUDIO_DIRECTION_OUTPUT: i32 = 0;
+// 标准 AudioAttributes 对齐（API 28+ 符号，弱加载缺失时跳过设置）：
+// 共享流走系统混音器时按「媒体内容」语义做路由/焦点/空间化处理。
+pub const AAUDIO_USAGE_MEDIA: i32 = 1;
+pub const AAUDIO_CONTENT_TYPE_MUSIC: i32 = 1;
 
 // =========================================================================
 // AAudio FFI 类型
@@ -33,6 +37,8 @@ pub type FnBuilderSetSharingMode = unsafe extern "C" fn(*mut AAudioStreamBuilder
 pub type FnBuilderSetPerformanceMode = unsafe extern "C" fn(*mut AAudioStreamBuilder, i32);
 pub type FnBuilderSetBufferCapacity = unsafe extern "C" fn(*mut AAudioStreamBuilder, i32);
 pub type FnBuilderSetDirection = unsafe extern "C" fn(*mut AAudioStreamBuilder, i32);
+pub type FnBuilderSetUsage = unsafe extern "C" fn(*mut AAudioStreamBuilder, i32);
+pub type FnBuilderSetContentType = unsafe extern "C" fn(*mut AAudioStreamBuilder, i32);
 pub type FnBuilderOpenStream =
     unsafe extern "C" fn(*mut AAudioStreamBuilder, *mut *mut AAudioStream) -> i32;
 pub type FnStreamRequestStart = unsafe extern "C" fn(*mut AAudioStream) -> i32;
@@ -65,6 +71,10 @@ pub struct AAudioLib {
     pub builder_set_performance_mode: FnBuilderSetPerformanceMode,
     pub builder_set_buffer_capacity: FnBuilderSetBufferCapacity,
     pub builder_set_direction: FnBuilderSetDirection,
+    /// API 28+ 符号，API 26/27 上缺失（None = 跳过设置）。
+    pub builder_set_usage: Option<FnBuilderSetUsage>,
+    /// API 28+ 符号，API 26/27 上缺失（None = 跳过设置）。
+    pub builder_set_content_type: Option<FnBuilderSetContentType>,
     pub builder_open_stream: FnBuilderOpenStream,
     pub stream_request_start: FnStreamRequestStart,
     pub stream_request_pause: FnStreamRequestPause,
@@ -119,6 +129,21 @@ impl AAudioLib {
                 }};
             }
 
+            // 弱符号：加载失败返回 None 而不判整个函数表失败
+            //（AAudioStreamBuilder_setUsage/setContentContentType 为 API 28+，
+            // API 26/27 的 libaaudio.so 不导出）。
+            macro_rules! opt_sym {
+                ($name:expr, $type:ty) => {{
+                    let sym_name = concat!($name, "\0").as_ptr();
+                    let ptr = libc::dlsym(handle, sym_name as *const _);
+                    if ptr.is_null() {
+                        None
+                    } else {
+                        Some(std::mem::transmute::<*mut std::os::raw::c_void, $type>(ptr))
+                    }
+                }};
+            }
+
             let lib = Self {
                 _handle: handle,
                 create_stream_builder: sym!("AAudio_createStreamBuilder", FnCreateStreamBuilder),
@@ -151,6 +176,14 @@ impl AAudioLib {
                 builder_set_direction: sym!(
                     "AAudioStreamBuilder_setDirection",
                     FnBuilderSetDirection
+                ),
+                builder_set_usage: opt_sym!(
+                    "AAudioStreamBuilder_setUsage",
+                    FnBuilderSetUsage
+                ),
+                builder_set_content_type: opt_sym!(
+                    "AAudioStreamBuilder_setContentType",
+                    FnBuilderSetContentType
                 ),
                 builder_open_stream: sym!("AAudioStreamBuilder_openStream", FnBuilderOpenStream),
                 stream_request_start: sym!("AAudioStream_requestStart", FnStreamRequestStart),

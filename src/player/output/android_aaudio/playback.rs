@@ -6,6 +6,8 @@ pub struct ExclusiveProgress {
     pub samples_played: AtomicU64,
     pub sample_rate: AtomicU32,
     pub channels: AtomicU32,
+    /// 源文件声道数（下混前），供 Flutter 侧显示 5.1/7.1 徽标。
+    pub source_channels: AtomicU32,
     /// 源总时长（毫秒），供 Flutter 侧在 DSP 管线播放时更新进度条。
     duration_ms: AtomicU64,
     /// 跳过静音累计丢弃的交错样本数（与 SilenceSkipProducer 共享同一计数器）。
@@ -21,6 +23,7 @@ impl ExclusiveProgress {
             samples_played: AtomicU64::new(0),
             sample_rate: AtomicU32::new(0),
             channels: AtomicU32::new(0),
+            source_channels: AtomicU32::new(0),
             duration_ms: AtomicU64::new(0),
             skipped_samples: Arc::new(AtomicU64::new(0)),
             transition_seq: AtomicU64::new(0),
@@ -398,13 +401,14 @@ pub fn get_exclusive_channels() -> u16 {
 /// 查询当前独占播放输出设备/格式信息（用于前端展示已选输出）。
 /// `active` 反映工作线程真实运行态：USB DAC 拔出或播放结束后为 false，
 /// 供前端检测热插拔断开并自动回退到普通播放。
-/// 返回 `{"active":bool,"deviceName":String,"sampleRate":u32,"channels":u16,"bitPerfect":bool}` JSON。
+/// 返回 `{"active":bool,"deviceName":String,"sampleRate":u32,"channels":u16,"sourceChannels":u32,"bitPerfect":bool}` JSON。
 pub fn get_exclusive_device_info() -> String {
     let (
         active,
         device_name,
         sample_rate,
         channels,
+        source_channels,
         bit_perfect,
         duration_ms,
         last_error,
@@ -416,6 +420,7 @@ pub fn get_exclusive_device_info() -> String {
                 playback.device_name.clone(),
                 playback.progress.sample_rate.load(Ordering::Relaxed),
                 playback.progress.channels.load(Ordering::Relaxed) as u16,
+                playback.progress.source_channels.load(Ordering::Relaxed),
                 playback.bit_perfect.load(Ordering::Relaxed),
                 playback.progress.duration_ms.load(Ordering::Relaxed),
                 playback
@@ -427,16 +432,17 @@ pub fn get_exclusive_device_info() -> String {
                 playback.progress.transition_seq.load(Ordering::Relaxed),
             )
         } else {
-            (false, String::new(), 0, 0, false, 0, String::new(), 0)
+            (false, String::new(), 0, 0, 0, false, 0, String::new(), 0)
         }
     } else {
-        (false, String::new(), 0, 0, false, 0, String::new(), 0)
+        (false, String::new(), 0, 0, 0, false, 0, String::new(), 0)
     };
     serde_json::json!({
         "active": active,
         "deviceName": device_name,
         "sampleRate": sample_rate,
         "channels": channels,
+        "sourceChannels": source_channels,
         "bitPerfect": bit_perfect,
         "durationSecs": duration_ms as f64 / 1000.0,
         "lastError": last_error,
@@ -595,15 +601,98 @@ pub fn run_exclusive_playback(
     let source_channels = decoder.channels;
     let total_duration = decoder.total_duration;
 
-    // 对齐桌面端策略：共享模式走系统混音器，>2 声道流（伪 6ch 全景声等）
-    // 混音器不做声道映射会直接破音，样本层下混为立体声（ITU BS.775）；
-    // 独占模式仍按源声道直出（USB DAC 支持时），失败照旧回退。
-    let playback_channels: u16 = if request.shared_mode && source_channels > 2 {
+    // 声道策略：共享模式走系统混音器，>2 声道流（伪 6ch 全景声等）混音器
+    // 不做声道映射会直接破音，样本层下混为立体声（ITU BS.775）；独占模式
+    // 优先按源声道直出（USB DAC 多声道能力协商），开流失败回退立体声下混
+    // （见下方流创建的重试分支）。
+    let mut playback_channels: u16 = if request.shared_mode && source_channels > 2 {
         2
     } else {
         source_channels
     };
-    let downmix_active = playback_channels != source_channels;
+    let mut downmix_active = playback_channels != source_channels;
+
+    // 3. 创建 AAudio 流（先于 DSP 链装配：声道协商结果决定链的声道数）。
+    // 共享模式：SHARED 共享流走系统混音器（全效果链生效），输出到所选设备
+    //（-1 = 系统默认设备，对齐桌面端共享模式可选输出设备）。
+    // 独占 Bit-perfect 时优先按源位深协商整数格式（≤16bit→Int16，>16bit→Int24，
+    // 深层浮点回退），实现「按源位深整数直出」；常规独占仍 Float32→Int16。
+    let initial_bit_perfect = request.bit_perfect;
+    let (stream, device_format, stream_sample_rate, stream_channels) = if request.shared_mode {
+        match create_aaudio_stream(
+            &lib,
+            request.device_id,
+            source_sample_rate,
+            playback_channels,
+            true,
+        ) {
+            Ok(result) => result,
+            Err(e) => {
+                let _ = init_tx.send(Err(e));
+                return;
+            }
+        }
+    } else if initial_bit_perfect {
+        let depth = probe_source_bit_depth(&request.path);
+        match create_aaudio_stream_bitperfect(
+            &lib,
+            request.device_id,
+            source_sample_rate,
+            source_channels,
+            depth,
+        ) {
+            Ok(result) => result,
+            // 设备/独占引擎不支持多声道直出：回退立体声下混重试，
+            // 避免多声道源在非多声道 DAC 上整体失败坠落 ExoPlayer。
+            Err(_) if source_channels > 2 => {
+                playback_channels = 2;
+                downmix_active = true;
+                match create_aaudio_stream_bitperfect(
+                    &lib,
+                    request.device_id,
+                    source_sample_rate,
+                    2,
+                    depth,
+                ) {
+                    Ok(result) => result,
+                    Err(e) => {
+                        let _ = init_tx.send(Err(e));
+                        return;
+                    }
+                }
+            }
+            Err(e) => {
+                let _ = init_tx.send(Err(e));
+                return;
+            }
+        }
+    } else {
+        match create_aaudio_stream(
+            &lib,
+            request.device_id,
+            source_sample_rate,
+            source_channels,
+            false,
+        ) {
+            Ok(result) => result,
+            // 同上：多声道直出被 DAC 拒绝时下混立体声重试
+            Err(_) if source_channels > 2 => {
+                playback_channels = 2;
+                downmix_active = true;
+                match create_aaudio_stream(&lib, request.device_id, source_sample_rate, 2, false) {
+                    Ok(result) => result,
+                    Err(e) => {
+                        let _ = init_tx.send(Err(e));
+                        return;
+                    }
+                }
+            }
+            Err(e) => {
+                let _ = init_tx.send(Err(e));
+                return;
+            }
+        }
+    };
 
     // 跳过静音：状态与进度共享同一个「已跳过样本数」计数器。
     let skip_state = Arc::new(crate::player::silence_skip::SkipSilenceState::new(
@@ -613,7 +702,7 @@ pub fn run_exclusive_playback(
         progress.skipped_samples.clone(),
     ));
 
-    // 3. 创建 BufferedSource（后台预读取）
+    // 4. 创建 BufferedSource（后台预读取）
     // 解码器外面套两层：
     //  - SilenceSkipProducer：静音段压到保留时长，位置按「已输出+已跳过」折算；
     //  - QueueProducer：当前曲 EOF 时把预排好的下一首直接接上（无缝拼接）。
@@ -642,7 +731,7 @@ pub fn run_exclusive_playback(
         total_duration,
     );
 
-    // 4. 跳到起始位置
+    // 5. 跳到起始位置
     if request.start_time_secs > 0.0 {
         if let Err(e) = buffered.try_seek(Duration::from_secs_f64(request.start_time_secs)) {
             let _ = init_tx.send(Err(format!("跳转失败: {e}")));
@@ -650,10 +739,9 @@ pub fn run_exclusive_playback(
         }
     }
 
-    // 5. 装配 DSP 链。
+    // 6. 装配 DSP 链。
     // Bit-perfect 直出：绕过响度归一化/EQ/音效，音量恒为 1.0，仅保留安全限幅；
     // 仍构造链对象以便运行时关闭直出后无缝恢复。
-    let initial_bit_perfect = request.bit_perfect;
     let (mut normalizer, normalizer_handle) = VolumeNormalizer::new(
         if initial_bit_perfect {
             1.0
@@ -691,56 +779,7 @@ pub fn run_exclusive_playback(
     let user_volume = Arc::new(AtomicU32::new(request.volume.to_bits()));
     let is_paused = Arc::new(AtomicBool::new(!request.is_playing));
 
-    // 6. 创建 AAudio 流。
-    // 共享模式：SHARED 共享流走系统混音器（全效果链生效），输出到所选设备
-    //（-1 = 系统默认设备，对齐桌面端共享模式可选输出设备）。
-    // 独占 Bit-perfect 时优先按源位深协商整数格式（≤16bit→Int16，>16bit→Int24，
-    // 深层浮点回退），实现「按源位深整数直出」；常规独占仍 Float32→Int16。
-    let (stream, device_format, stream_sample_rate, stream_channels) = if request.shared_mode {
-        match create_aaudio_stream(
-            &lib,
-            request.device_id,
-            source_sample_rate,
-            playback_channels,
-            true,
-        ) {
-            Ok(result) => result,
-            Err(e) => {
-                let _ = init_tx.send(Err(e));
-                return;
-            }
-        }
-    } else if initial_bit_perfect {
-        let depth = probe_source_bit_depth(&request.path);
-        match create_aaudio_stream_bitperfect(
-            &lib,
-            request.device_id,
-            source_sample_rate,
-            source_channels,
-            depth,
-        ) {
-            Ok(result) => result,
-            Err(e) => {
-                let _ = init_tx.send(Err(e));
-                return;
-            }
-        }
-    } else {
-        match create_aaudio_stream(
-            &lib,
-            request.device_id,
-            source_sample_rate,
-            source_channels,
-            false,
-        ) {
-            Ok(result) => result,
-            Err(e) => {
-                let _ = init_tx.send(Err(e));
-                return;
-            }
-        }
-    };
-
+    // 7. 上报输出参数（流已在第 3 步创建）
     let effective_rate = sound_effect.effective_sample_rate();
     progress
         .sample_rate
@@ -748,6 +787,9 @@ pub fn run_exclusive_playback(
     progress
         .channels
         .store(stream_channels as u32, Ordering::Relaxed);
+    progress
+        .source_channels
+        .store(source_channels as u32, Ordering::Relaxed);
     progress.duration_ms.store(
         total_duration.map(|d| d.as_millis() as u64).unwrap_or(0),
         Ordering::Relaxed,
@@ -760,7 +802,7 @@ pub fn run_exclusive_playback(
     let visualizer = global_visualizer();
     visualizer.reset();
 
-    // 7. 启动流
+    // 8. 启动流
     let start_result = unsafe { (lib.stream_request_start)(stream) };
     if start_result != AAUDIO_OK {
         let msg = unsafe { lib.result_text(start_result) };
@@ -783,13 +825,18 @@ pub fn run_exclusive_playback(
         )
     } else {
         format!(
-            "USB DAC ({}Hz, {}ch, {}bit exclusive)",
+            "USB DAC ({}Hz, {}ch, {}bit exclusive){}",
             stream_sample_rate,
             stream_channels,
             match device_format {
                 DeviceFormat::Float32 => 32,
                 DeviceFormat::Int16 => 16,
                 DeviceFormat::I24Packed => 24,
+            },
+            if downmix_active {
+                format!(" {}ch→2ch 下混", source_channels)
+            } else {
+                String::new()
             }
         )
     };
