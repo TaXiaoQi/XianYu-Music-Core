@@ -1,4 +1,4 @@
-//! 插件 HTTP 桥 —— QuickJS 侧所有网络请求的统一出口
+﻿//! 插件 HTTP 桥 —— QuickJS 侧所有网络请求的统一出口
 //!
 //! 语义对齐原链路（worker tauriAdapter → plugin_http_request）：
 //!   - 请求前按 URL 域名注入已存 Cookie（headers 已带 Cookie 则跳过）
@@ -137,11 +137,11 @@ impl HttpBridge {
             reqwest::redirect::Policy::none()
         } else {
             // 跟随重定向，但每个跳转目标都需通过 SSRF 校验
-            crate::security::ssrf::ssrf_redirect_policy()
+            crate::ssrf::ssrf_redirect_policy()
         };
         let client = reqwest::Client::builder()
             .redirect(policy)
-            .dns_resolver(crate::security::ssrf::pinned_dns_resolver())
+            .dns_resolver(crate::ssrf::pinned_dns_resolver())
             .gzip(true)
             .brotli(true)
             .deflate(true)
@@ -204,7 +204,7 @@ impl HttpBridge {
 
         // SSRF 防护：插件请求只允许公网 http/https 目标，拒绝内网/回环/云元数据等
         let t_validate = std::time::Instant::now();
-        let parsed_url = crate::security::ssrf::validate_outbound_url(url)
+        let parsed_url = crate::ssrf::validate_outbound_url(url)
             .await
             .map_err(|e| e.to_string())?;
         let validate_ms = t_validate.elapsed().as_millis();
@@ -212,7 +212,7 @@ impl HttpBridge {
         // 缩短等待并在失败时给出针对性提示
         let fake_ip_target = parsed_url
             .host_str()
-            .map(crate::security::ssrf::host_is_fake_ip_target)
+            .map(crate::ssrf::host_is_fake_ip_target)
             .unwrap_or(false);
 
         let mut request = client.request(method.clone(), url);

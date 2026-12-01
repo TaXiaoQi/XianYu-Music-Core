@@ -2129,7 +2129,7 @@
 
   // ---- sdk 构建 ----
 
-  function baka2MakeSdk() {
+  function baka2MakeSdk(manifest) {
     var http = {
       request: function (options) {
         options = options || {};
@@ -2209,7 +2209,7 @@
     var pkgs = typeof getPackages === 'function' ? getPackages() : null;
     var CJS = pkgs && pkgs['crypto-js'];
     if (CJS) {
-      var hashAlgos = { md5: 'MD5', sha1: 'SHA1', sha256: 'SHA256', sha512: 'SHA512', sha3: 'SHA3' };
+      var hashAlgos = { md5: 'MD5', sha1: 'SHA1', sha256: 'SHA256', sha384: 'SHA384', sha512: 'SHA512', sha3: 'SHA3' };
       var hmacAlgos = { md5: 'HmacMD5', sha1: 'HmacSHA1', sha256: 'HmacSHA256', sha512: 'HmacSHA512' };
       crypto = {
         hash: function (algo, data) {
@@ -2280,20 +2280,45 @@
       debug: function () { __xyNativeLog('log', joinArgs(arguments)); },
     };
 
+    // settings：用户变量实时读取（Proxy），未配置的键回退 manifest.userVariables 的 defaultValue
+    var settingsDefaults = {};
+    if (manifest && Array.isArray(manifest.userVariables)) {
+      for (var si = 0; si < manifest.userVariables.length; si++) {
+        var uv = manifest.userVariables[si];
+        if (uv && uv.key != null && uv.defaultValue !== undefined) {
+          settingsDefaults[String(uv.key)] = uv.defaultValue;
+        }
+      }
+    }
+    var settingsHas = function (prop) {
+      return typeof prop === 'string' &&
+        (Object.prototype.hasOwnProperty.call(mfUserVars, prop) ||
+          Object.prototype.hasOwnProperty.call(settingsDefaults, prop));
+    };
     var settings = new Proxy({}, {
       get: function (target, prop) {
         if (typeof prop === 'string' && Object.prototype.hasOwnProperty.call(mfUserVars, prop)) {
           return mfUserVars[prop];
         }
+        if (settingsHas(prop)) return settingsDefaults[prop];
         return undefined;
       },
       has: function (target, prop) {
-        return typeof prop === 'string' && Object.prototype.hasOwnProperty.call(mfUserVars, prop);
+        return settingsHas(prop);
       },
-      ownKeys: function () { return Object.keys(mfUserVars); },
+      ownKeys: function () {
+        var keys = Object.keys(mfUserVars);
+        for (var dk in settingsDefaults) {
+          if (keys.indexOf(dk) < 0) keys.push(dk);
+        }
+        return keys;
+      },
       getOwnPropertyDescriptor: function (target, prop) {
-        if (typeof prop === 'string' && Object.prototype.hasOwnProperty.call(mfUserVars, prop)) {
-          return { configurable: true, enumerable: true, value: mfUserVars[prop], writable: false };
+        if (settingsHas(prop)) {
+          var v = Object.prototype.hasOwnProperty.call(mfUserVars, prop)
+            ? mfUserVars[prop]
+            : settingsDefaults[prop];
+          return { configurable: true, enumerable: true, value: v, writable: false };
         }
         return undefined;
       },
@@ -2396,7 +2421,7 @@
     var callCap = function (cap, request) {
       var h = baka2ResolveHandler(handlers, cap);
       if (typeof h !== 'function') return Promise.reject(new Error('插件未实现能力: ' + cap));
-      var sdk = baka2MakeSdk();
+      var sdk = baka2MakeSdk(manifest);
       var v;
       try {
         v = h.call(handlers, request, sdk);

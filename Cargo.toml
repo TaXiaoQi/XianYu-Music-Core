@@ -66,6 +66,9 @@ unicode-normalization = "0.1"
 fast2s = "0.3"
 # 音频格式转换的目标采样率重采样（FftFixedIn，纯 Rust）
 rubato = "0.16"
+# 插件宿主独立 crate（QuickJS 引擎 + HTTP 桥 + SSRF 防护）：本仓库内 path 依赖，
+# 服务端（XianYu-Music-Source-Server）直接依赖该 crate，避免引入本 crate 的重依赖
+xy-plugin-host = { path = "xy-plugin-host" }
 
 [target.'cfg(target_os = "android")'.dependencies]
 libc = "0.2"

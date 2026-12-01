@@ -1,0 +1,28 @@
+[package]
+name = "xy-plugin-host"
+version = "0.1.0"
+description = "弦予音乐 QuickJS 音源插件宿主（QuickJS 引擎 + HTTP 桥 + Cookie/Storage 持久化 + SSRF 防护，服务端与客户端共用）"
+authors = ["lyc"]
+license = "LicenseRef-XianYu-SAL-1.0"
+edition = "2021"
+repository = "https://github.com/TaXiaoQi/XianYu-Music-Core"
+
+[lib]
+name = "xy_plugin_host"
+crate-type = ["rlib"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12.26", default-features = false, features = ["rustls-tls", "gzip", "brotli", "deflate", "stream"] }
+tokio = { version = "1.48.0", features = ["sync", "rt-multi-thread", "time", "macros", "fs", "io-util", "net"] }
+base64 = "0.22.1"
+encoding_rs = "0.8"
+flate2 = "1"
+rquickjs = { version = "0.12", features = ["futures", "parallel", "bindgen"] }
+getrandom = "0.3"
+url = "2"
+
+[dev-dependencies]
+# 与宿主一致的 tokio 测试运行时（mod.rs 内置测试使用）
+tokio = { version = "1.48.0", features = ["test-util"] }
