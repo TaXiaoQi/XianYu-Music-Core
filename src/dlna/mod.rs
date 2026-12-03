@@ -142,6 +142,13 @@ impl DlnaCore {
         self.registry.update(token, payload)
     }
 
+    /// 解析 httpd 媒体 URL（/media/{token}）为注册载荷。
+    /// 桌面渲染器 LoadUri 落地本地播放用：控制点推来的 res URL 回查本地文件/直链。
+    pub fn resolve_media_token(&self, uri: &str) -> Option<MediaPayload> {
+        let token = uri.split("/media/").nth(1)?.split(['/', '?']).next()?.to_string();
+        self.registry.get(&token).map(|entry| entry.payload)
+    }
+
     /// 投递到设备：创建媒体/封面 URL → SetAVTransportURI（含 DIDL-Lite 元数据）。
     /// 返回 [CastMediaInfo]（token 供续投）。
     #[allow(clippy::too_many_arguments)]
