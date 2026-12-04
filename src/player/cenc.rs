@@ -102,7 +102,9 @@ fn read_box_header(data: &[u8], off: usize) -> Option<BoxInfo> {
         if off + 16 > data.len() {
             return None;
         }
-        size = ((read_u32(data, off + 8) as usize) << 32) | read_u32(data, off + 12) as usize;
+        // 32 位目标（armeabi-v7a）usize 为 32 位，直接 usize << 32 触发
+        // arithmetic_overflow 拒编：先在 u64 域完成移位再收窄。
+        size = (((read_u32(data, off + 8) as u64) << 32) | read_u32(data, off + 12) as u64) as usize;
         header_len = 16;
     } else if size == 0 {
         // 延伸到文件末尾
