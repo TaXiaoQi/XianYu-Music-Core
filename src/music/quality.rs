@@ -282,6 +282,74 @@ pub fn mf_quality_candidates(
     order
 }
 
+/// 生成 MusicFree 插件原生音质候选序列（纯函数，不做探测）。
+/// 对齐 Mobile `_pluginMusicFreeNativeCandidates`，与 Watch 版
+/// [`quality_candidates`] 的差异点：
+/// - 无损档位后插入 `super`（Dart `_pluginIsLossless` 分支）；
+/// - `declared_keys` 非空时对候选先经 [`normalize_quality_key`] 归一再与
+///   声明键比对（因此 `super`/`96k` 等插件串也能命中声明表）；
+///   过滤后为空则回退原序列；
+/// - `declared_keys` 为空时只取首个候选（Dart `take(1)`，不补相邻档位）。
+pub fn mf_native_candidates(
+    preferred: &str,
+    policy: QualityFallbackPolicy,
+    declared_keys: &[&str],
+) -> Vec<String> {
+    let ladder = &QUALITY_LADDER;
+    let ladder_desc: Vec<&str> = ladder.iter().rev().copied().collect();
+    let mut seen: Vec<String> = Vec::new();
+    let mut candidates: Vec<String> = Vec::new();
+    let add = |qk: &str, seen: &mut Vec<String>, candidates: &mut Vec<String>| {
+        let plugin_q = quality_key_to_plugin_string(qk).to_string();
+        if !seen.iter().any(|x| *x == plugin_q) {
+            seen.push(plugin_q.clone());
+            candidates.push(plugin_q);
+        }
+        if is_lossless(qk) && !seen.iter().any(|x| x == "super") {
+            seen.push("super".to_string());
+            candidates.push("super".to_string());
+        }
+    };
+
+    match policy {
+        QualityFallbackPolicy::Pause => add(preferred, &mut seen, &mut candidates),
+        QualityFallbackPolicy::Higher => match ladder.iter().position(|&x| x == preferred) {
+            Some(start) => {
+                for qk in &ladder[start..] {
+                    add(qk, &mut seen, &mut candidates);
+                }
+            }
+            None => add(preferred, &mut seen, &mut candidates),
+        },
+        QualityFallbackPolicy::Lower => {
+            match ladder_desc.iter().position(|&x| x == preferred) {
+                Some(start) => {
+                    for qk in &ladder_desc[start..] {
+                        add(qk, &mut seen, &mut candidates);
+                    }
+                }
+                None => add(preferred, &mut seen, &mut candidates),
+            }
+        }
+    }
+
+    if !declared_keys.is_empty() {
+        let filtered: Vec<String> = candidates
+            .iter()
+            .filter(|c| {
+                normalize_quality_key(c)
+                    .map(|norm| declared_keys.contains(&norm))
+                    .unwrap_or(false)
+            })
+            .cloned()
+            .collect();
+        if !filtered.is_empty() {
+            return filtered;
+        }
+    }
+    candidates.into_iter().take(1).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -446,5 +514,101 @@ mod tests {
         assert_eq!(QualityFallbackPolicy::parse("pause"), QualityFallbackPolicy::Pause);
         assert_eq!(QualityFallbackPolicy::parse("lower"), QualityFallbackPolicy::Lower);
         assert_eq!(QualityFallbackPolicy::parse(""), QualityFallbackPolicy::Lower);
+    }
+
+    #[test]
+    fn mf_native_pause() {
+        // pause + declared 为空 → take(1)：只含 preferred 本身（super 被裁掉）
+        assert_eq!(
+            mf_native_candidates("flac", QualityFallbackPolicy::Pause, &[]),
+            vec!["flac".to_string()]
+        );
+        // pause + declared 命中：无损档 flac 后插入 super（对齐 Dart add 闭包）
+        assert_eq!(
+            mf_native_candidates(
+                "flac",
+                QualityFallbackPolicy::Pause,
+                &["flac", "super"]
+            ),
+            vec!["flac".to_string(), "super".to_string()]
+        );
+    }
+
+    #[test]
+    fn mf_native_lower_full_chain() {
+        // mgg 向低遍历 = 全梯子倒序；mgg→96k 转换；declared 为空 → take(1)
+        assert_eq!(
+            mf_native_candidates("mgg", QualityFallbackPolicy::Lower, &[]),
+            vec!["96k".to_string()]
+        );
+        // declared 含归一键：96k 归一为 mgg 后命中
+        assert_eq!(
+            mf_native_candidates("mgg", QualityFallbackPolicy::Lower, &["mgg"]),
+            vec!["96k".to_string()]
+        );
+    }
+
+    #[test]
+    fn mf_native_higher_declared_filter() {
+        // 192k 起向高遍历，declared = ["flac"]：flac 命中；
+        // 插入的 "super" 经归一为 "flac" 也命中（Dart declaredKeys 存归一键）
+        assert_eq!(
+            mf_native_candidates("192k", QualityFallbackPolicy::Higher, &["flac"]),
+            vec!["flac".to_string(), "super".to_string()]
+        );
+        // 96k 场景：mgg 起向高，declared 含 96k 的归一键 mgg
+        assert_eq!(
+            mf_native_candidates("mgg", QualityFallbackPolicy::Higher, &["mgg", "128k"]),
+            vec!["96k".to_string(), "128k".to_string()]
+        );
+    }
+
+    #[test]
+    fn mf_native_declared_no_match_fallback() {
+        // declared 过滤后为空 → 保留原序列 take(1)（对齐 Dart line 165）
+        assert_eq!(
+            mf_native_candidates("320k", QualityFallbackPolicy::Higher, &["nosuch"]),
+            vec!["320k".to_string()]
+        );
+    }
+
+    #[test]
+    fn mf_native_unknown_key_not_in_ladder() {
+        // 与 Dart 对照：Dart 表同样没有 spatial（不在 fallback 梯子/别名表内），
+        // normalize 未识别键返回 null → 过滤不命中 → 回退 take(1)。
+        // Core 与 Dart 行为一致：normalize_quality_key("spatial") == None。
+        assert_eq!(normalize_quality_key("spatial"), None);
+        assert_eq!(
+            mf_native_candidates(
+                "flac",
+                QualityFallbackPolicy::Higher,
+                &["spatial", "flac"]
+            ),
+            vec!["flac".to_string(), "super".to_string()]
+        );
+    }
+
+    #[test]
+    fn mf_native_unknown_preferred() {
+        // preferred 不在梯子内：只含 preferred 本身（且非无损、不插 super）
+        assert_eq!(
+            mf_native_candidates("weird", QualityFallbackPolicy::Lower, &[]),
+            vec!["weird".to_string()]
+        );
+    }
+
+    #[test]
+    fn mf_native_lossless_super_insertion_order() {
+        // Higher + declared 全量声明：每个无损档后紧跟 super，且不重复插入
+        let got = mf_native_candidates(
+            "320k",
+            QualityFallbackPolicy::Higher,
+            &["320k", "flac", "super", "flac24bit", "hires", "vinyl",
+              "dolby", "dts", "atmos", "atmos_plus", "atmos_pro", "master"],
+        );
+        let expected = ["320k", "flac", "super", "flac24bit", "hires", "vinyl",
+                        "dolby", "dts", "atmos", "atmos_plus", "atmos_pro", "master"]
+            .iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(got, expected);
     }
 }
