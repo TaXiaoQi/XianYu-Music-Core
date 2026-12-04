@@ -195,7 +195,7 @@ pub fn quality_candidates(
 ) -> Vec<String> {
     let ladder = &QUALITY_LADDER;
     let mut native: Vec<String> = Vec::new();
-    let mut add = |qk: &str, native: &mut Vec<String>| {
+    let add = |qk: &str, native: &mut Vec<String>| {
         if !native.iter().any(|x| x == qk) {
             native.push(qk.to_string());
         }
