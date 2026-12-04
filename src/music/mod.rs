@@ -12,6 +12,8 @@ pub mod lyric_formats;
 pub mod lyrics; // 实现
 pub mod palette;
 pub mod playlist_fetcher;
+pub mod playlist_link; // 歌单分享链接规范化单点实现
+pub mod quality; // 音质梯子/别名/降级映射单点实现
 pub mod scanner; // 实现
 pub mod tags; // 实现
 pub mod types; // 实现
