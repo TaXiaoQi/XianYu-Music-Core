@@ -25,3 +25,4 @@ pub mod remote;
 pub mod security;
 pub mod statistics;
 pub mod toolbox;
+pub mod version;
