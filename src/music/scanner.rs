@@ -33,11 +33,20 @@ pub(super) const PROGRESS_EMIT_INTERVAL_MS: u64 = 200;
 /// Android SAF：Android 侧用 Documents 枚举目录并把每个音频文件打开为 fd，
 /// 逐个解析成 Song 后在此做增量入库（按 folder_key 前缀）。复用 diff/repository，
 /// 使"新增/变更/删除"与桌面路径扫描保持同样的库内一致性。
+///
+/// `enumerated_paths`：本轮 Documents 枚举到的全部音频 path_key 全集（含解析
+/// 失败但真实存在的文件）。它是文件存在性的可靠信号（DocumentsContract 树
+/// 即文件系统清单）：库内该目录下、不在全集中的 content:// 记录 = 文件已被
+/// 用户删除，从库中移除——此前 SAF 重扫永不删除，文件删掉后死条目永远留在
+/// 库里被收藏/「听过最多」引用（2026-12-05 用户反馈根因）。None = 不对账
+///（沿用旧口径）。仅对 content:// 记录生效：::track CUE 分轨由路径扫描管理，
+/// 不在对账范围
 pub fn commit_saf_scan_songs(
     conn: &mut rusqlite::Connection,
     folder_key: &str,
     songs: Vec<Song>,
     options: &ScanOptions,
+    enumerated_paths: Option<Vec<String>>,
 ) -> Result<(), String> {
     let snapshot = diff::load_db_snapshot_for_folder(conn, folder_key)?;
 
@@ -49,8 +58,7 @@ pub fn commit_saf_scan_songs(
         let duration_ok = options.minimum_duration_seconds == 0
             || song.duration == 0
             || song.duration >= options.minimum_duration_seconds;
-        let size_ok =
-            options.minimum_file_size_bytes == 0 || song.file_size >= options.minimum_file_size_bytes;
+        let size_ok = options.minimum_file_size_bytes == 0 || song.file_size >= options.minimum_file_size_bytes;
         let path = song.path.clone();
         match snapshot.get(&path) {
             Some(db) => {
@@ -69,10 +77,26 @@ pub fn commit_saf_scan_songs(
         }
     }
 
-    // SAF 目录无法在 Rust 侧可靠判定"文件是否已被用户删除"（打开 fd 失败、解析失败
-    // 都表现为本轮未出现），为避免一次失败就把歌删光，这里不删除任何记录；
-    // 只有移除登记目录时才会清理其下歌曲。
-    repository::apply_scan_changes(conn, &to_add, &to_update, &[], None)?;
+    // 删除对账：本轮枚举全集之外的 content:// 记录即已删除文件。解析失败但
+    // 仍在全集内的文件保留（防一次解析异常把歌删光），与路径扫描的 ENOENT
+    // 确认口径对齐（diff.rs is_confirmed_missing_on_disk）
+    let mut to_delete: Vec<String> = Vec::new();
+    if let Some(paths) = enumerated_paths.as_ref() {
+        let enumerated: std::collections::HashSet<&str> =
+            paths.iter().map(|p| p.as_str()).collect();
+        to_delete.extend(
+            snapshot
+                .keys()
+                .filter(|path| {
+                    path.starts_with("content://")
+                        && !path.contains("::track")
+                        && !enumerated.contains(path.as_str())
+                })
+                .cloned(),
+        );
+    }
+
+    repository::apply_scan_changes(conn, &to_add, &to_update, &to_delete, None)?;
     repository::mark_scan_exclusions(conn, &to_include, &to_exclude)
 }
 pub(super) const DB_PROGRESS_BATCH: usize = 100;
