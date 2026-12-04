@@ -1,5 +1,14 @@
 // 分享链接归属识别：输入任意分享 URL，识别属于哪张盘并提取分享码/提取码。
 // 移植自移动端 share_link_parser.dart（正则逐条对齐，行为以 Dart 版为准）。
+//
+// 已与桌面端 shareLinkParser.ts:27-156 逐盘核对（11 盘）：
+// baidu / aliyun / quark / uc / ecloud189 / mobile139 / thunder / pan123 /
+// pikpak / lanzou / weiyun——两端正则与提取码形态完全一致（蓝奏分支
+// Dart `lanz(?:n|vf|pv|ou?i|ou?u|ou?x|ou?e)` 与 TS 逐字符相同，覆盖
+// lanzn/lanvf/lanpv/lani/lanu/lanx/lane 及 lanou* 变体；两端均无 lanosu）。
+// Core 即两端并集，无缺口。蓝奏域名族：lanzou[a-z]?.com 与
+// lanz(?:n|vf|pv|ou?i|ou?u|ou?x|ou?e).(com|net|org)，短形为
+// lanzoi/lanzou/lanzox/lanzoe。
 
 use serde_json::json;
 
@@ -182,6 +191,12 @@ pub fn parse_url_to_provider(raw: &str) -> Option<ShareLinkInfo> {
     }
 
     None
+}
+
+/// 统一入口别名（契约名）：`parse_share_url(url) -> Option<ShareLink>`。
+/// 结构沿用现有 [`ShareLinkInfo`]（provider_id + share_id + passcode + url）。
+pub fn parse_share_url(raw: &str) -> Option<ShareLinkInfo> {
+    parse_url_to_provider(raw)
 }
 
 /// 识别结果的 JSON 形态（cloud_proxy parse_share op 前置使用）。
@@ -382,5 +397,135 @@ mod tests {
             query_param("https://x.com/s/1?pwd=ab%20cd", "pwd"),
             Some("ab cd".to_string())
         );
+    }
+
+    // ── 逐盘第二形态 + 提取码各形态覆盖（对照 Dart/TS 两端） ──
+
+    #[test]
+    fn parse_share_url_alias() {
+        let i = parse_share_url("https://share.weiyun.com/kQwErb123").unwrap();
+        assert_eq!(i.provider_id, "weiyun");
+    }
+
+    #[test]
+    fn baidu_hash_short_link_and_no_pwd() {
+        let i = parse("https://pan.baidu.com/#/s/1xyz_9Ab?pwd=");
+        assert_eq!(i.provider_id, "baidu");
+        assert_eq!(i.share_id, "xyz_9Ab");
+        // pwd= 空值不作为提取码。
+        assert_eq!(i.passcode, None);
+    }
+
+    #[test]
+    fn aliyun_legacy_domain() {
+        let i = parse("https://www.aliyundrive.com/s/pwdId123");
+        assert_eq!(i.provider_id, "aliyun");
+        assert_eq!(i.share_id, "pwdId123");
+        assert_eq!(i.passcode, None);
+        let i2 = parse("https://www.alipan.com/s/abc/#/list?pwd=abcd");
+        assert_eq!(i2.share_id, "abc");
+        assert_eq!(i2.passcode.as_deref(), Some("abcd"));
+    }
+
+    #[test]
+    fn quark_query_pwd_fallback() {
+        // 尾缀提取码优先；无 # 尾缀时回退 ?pwd=。
+        let i = parse("https://pan.quark.cn/s/abc123?pwd=qk88");
+        assert_eq!(i.passcode.as_deref(), Some("qk88"));
+    }
+
+    #[test]
+    fn uc_trailing_pwd() {
+        let i = parse("https://drive.uc.cn/s/ucXyz#访问码:uc66");
+        assert_eq!(i.provider_id, "uc");
+        assert_eq!(i.share_id, "ucXyz");
+        assert_eq!(i.passcode.as_deref(), Some("uc66"));
+    }
+
+    #[test]
+    fn ecloud189_plain_t_path() {
+        let i = parse("https://cloud.189.cn/t/NJRbUfrQfIZb");
+        assert_eq!(i.provider_id, "ecloud189");
+        assert_eq!(i.share_id, "NJRbUfrQfIZb");
+        assert_eq!(i.passcode, None);
+    }
+
+    #[test]
+    fn mobile139_with_pwd_param() {
+        let i = parse("https://yun.139.com/shareweb/#/w/i/ShArE99?pwd=1390");
+        assert_eq!(i.provider_id, "mobile139");
+        assert_eq!(i.share_id, "ShArE99");
+        assert_eq!(i.passcode.as_deref(), Some("1390"));
+    }
+
+    #[test]
+    fn thunder_query_and_trailing() {
+        let i = parse("https://pan.xunlei.com/s/XYabc123?pwd=xl11");
+        // 尾缀缺失 → thunder 无 ?pwd 回退（对齐 Dart/TS：仅 trailingPwd）。
+        assert_eq!(i.passcode, None);
+        let i2 = parse("https://pan.xunlei.com/s/XYabc123#pwd12");
+        assert_eq!(i2.passcode.as_deref(), Some("pwd12"));
+    }
+
+    #[test]
+    fn pan123_share_domain_without_pwd() {
+        let i = parse("https://1823556104.share.123pan.cn/123pan/4xPFjv");
+        assert_eq!(i.provider_id, "pan123");
+        assert_eq!(i.share_id, "4xPFjv");
+    }
+
+    #[test]
+    fn pikpak_trailing_pwd_forms() {
+        let i = parse("https://mypikpak.com/s/abcXYZ#pwd=pp22");
+        assert_eq!(i.provider_id, "pikpak");
+        assert_eq!(i.passcode.as_deref(), Some("pp22"));
+        let i2 = parse("https://mypikpak.com/s/abcXYZ#pp22");
+        assert_eq!(i2.passcode.as_deref(), Some("pp22"));
+    }
+
+    #[test]
+    fn lanzou_domain_family() {
+        // Dart/TS 蓝奏域名族完全一致：lanzou[a-z]?.com +
+        // lanz(?:n|vf|pv|ou?i|ou?u|ou?x|ou?e).(com|net|org)。
+        // 短形为 lanzoi/lanzou/lanzox/lanzoe（前缀 lanz + oi/ou/ox/oe；
+        // 任务描述的 "lani/lanu/lanx/lane" 缺 z，两端均不识别）。
+        for host in [
+            "lanzn",
+            "lanzvf",
+            "lanzpv",
+            "lanzoui",
+            "lanzoi",
+            "lanzouu",
+            "lanzou",
+            "lanzoux",
+            "lanzox",
+            "lanzoue",
+            "lanzoe",
+        ] {
+            let i = parse(&format!("https://{host}.com/s/abc123"));
+            assert_eq!(i.provider_id, "lanzou", "host={host}");
+            assert_eq!(i.share_id, "abc123");
+        }
+        let i = parse("https://lanzpv.net/#/s/xyz789");
+        assert_eq!(i.share_id, "xyz789");
+        let i = parse("https://lanzn.org/#/s/xyz789");
+        assert_eq!(i.provider_id, "lanzou");
+        // lanosu 不在两端域名族内（任务所述"桌面认 lanosu"漂移在当前
+        // 仓库代码中不存在：TS 与 Dart 逐字符相同）。
+        assert!(parse_url_to_provider("https://lanosu.com/s/abc123").is_none());
+    }
+
+    #[test]
+    fn lanzou_pwd_param() {
+        let i = parse("https://lanzoui.com/s/abc123?pwd=lz99");
+        assert_eq!(i.passcode.as_deref(), Some("lz99"));
+    }
+
+    #[test]
+    fn weiyun_second_shape() {
+        let i = parse("https://share.weiyun.com/Ab12Cd34?pwd=wv00");
+        assert_eq!(i.provider_id, "weiyun");
+        assert_eq!(i.share_id, "Ab12Cd34");
+        assert_eq!(i.passcode.as_deref(), Some("wv00"));
     }
 }
