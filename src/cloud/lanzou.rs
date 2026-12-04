@@ -682,7 +682,8 @@ fn extract_uid_vei(body: &str) -> Option<(String, String)> {
 }
 
 /// "28.4 M" → 字节数（蓝奏列表 JSON 的 size 为格式化文本）。
-fn parse_lanzou_size(s: &str) -> i64 {
+/// Server 端对应物见下方 `parse_meta_page_size` 注释对照表。
+pub fn parse_lanzou_size(s: &str) -> i64 {
     let t = s.trim();
     let num_end = t
         .find(|c: char| !(c.is_ascii_digit() || c == '.'))
@@ -697,6 +698,31 @@ fn parse_lanzou_size(s: &str) -> i64 {
         _ => 1.0,
     };
     (num * mul) as i64
+}
+
+/// 分享页 meta「文件大小：18.3 M」→ 字节数（Server `netdisk.rs`
+/// `lanzou_page_size` 的 Core 对应物，语义逐行对齐：g 开头 1024^3、
+/// k 开头 1024、其余一律 1024^2；结果 0 视为 None）。旧版分享页
+/// （分支 B 无密码页）不带 size 字段，靠该函数从 HTML 补齐。
+pub fn parse_meta_page_size(html: &str) -> Option<i64> {
+    const KEY: &str = "文件大小";
+    let idx = html.find(KEY)?;
+    let rest = &html[idx + KEY.len()..];
+    let rest = rest.trim_start_matches(|c: char| c == '：' || c == ':' || c.is_whitespace());
+    let num_end = rest
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(rest.len());
+    let num: f64 = rest[..num_end].parse().ok()?;
+    let unit = rest[num_end..].trim_start().to_lowercase();
+    let mult: f64 = if unit.starts_with('g') {
+        1024.0 * 1024.0 * 1024.0
+    } else if unit.starts_with('k') {
+        1024.0
+    } else {
+        1024.0 * 1024.0
+    };
+    let bytes = (num * mult) as i64;
+    (bytes > 0).then_some(bytes)
 }
 
 /// POST doupload.php（task 语义见 comm.js：47 目录树 / 5 文件列表 /
@@ -1014,6 +1040,22 @@ mod tests {
         assert_eq!(parse_lanzou_size("1 G"), 1073741824);
         assert_eq!(parse_lanzou_size("bad"), 0);
         assert_eq!(parse_lanzou_size(""), 0);
+    }
+
+    #[test]
+    fn meta_page_size_parsed() {
+        // Server lanzou_page_size 语义对照（g/k/其余=M；B 也按 M 计——
+        // 逐行对齐不修正）。
+        let html = "<meta name=\"description\" content=\"文件大小：18.3 M\">";
+        assert_eq!(parse_meta_page_size(html), Some(19188940));
+        assert_eq!(
+            parse_meta_page_size("文件大小:2.5 G"),
+            Some((2.5 * 1024.0 * 1024.0 * 1024.0) as i64)
+        );
+        assert_eq!(parse_meta_page_size("文件大小：800 K"), Some(819200));
+        assert_eq!(parse_meta_page_size("文件大小：512 B"), Some(536870912));
+        assert_eq!(parse_meta_page_size("文件大小：0 M"), None);
+        assert_eq!(parse_meta_page_size("没有大小标注"), None);
     }
 
     #[test]
