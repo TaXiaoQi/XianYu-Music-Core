@@ -16,6 +16,7 @@ pub mod error;
 pub mod fallback_verify;
 pub mod filename_meta;
 pub mod host_crypto;
+pub mod mf_script;
 pub mod music;
 pub mod player;
 pub mod plugin_host;

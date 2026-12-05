@@ -10,6 +10,7 @@
 pub mod aliyun;
 pub mod auth_crypto;
 pub mod baidu;
+pub mod cloud_filename;
 pub mod cloud_meta;
 pub mod ecloud189;
 pub mod http;
