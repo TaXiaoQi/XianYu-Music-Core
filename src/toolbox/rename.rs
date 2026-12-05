@@ -31,6 +31,10 @@ pub struct RenameOperation {
     pub new_name: String,
 }
 
+/// 文件名清洗单点：非法字符 `< > : " / \ | ? *` 逐个替换为 `_`，结果 trim。
+///
+/// 与 `toolbox/download_filename.rs` 的 `sanitize_download_filename`（替换为空格 +
+/// 折叠空白 + 限长 180）语义不同，勿混用。
 pub fn sanitize_filename(name: &str) -> String {
     // sanitize_filename
     let invalid_chars = ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
@@ -43,6 +47,30 @@ pub fn sanitize_filename(name: &str) -> String {
         }
     }
     sanitized.trim().to_string()
+}
+
+#[cfg(test)]
+mod sanitize_filename_tests {
+    use super::sanitize_filename;
+
+    #[test]
+    fn replaces_all_invalid_chars() {
+        assert_eq!(sanitize_filename("a<b>c:d\"e/f\\g|h?i*j"), "a_b_c_d_e_f_g_h_i_j");
+        assert_eq!(sanitize_filename("歌名: 第一版.mp3"), "歌名_ 第一版.mp3");
+    }
+
+    #[test]
+    fn keeps_valid_chars_and_trims() {
+        assert_eq!(sanitize_filename("普通-名字(1).mp3"), "普通-名字(1).mp3");
+        assert_eq!(sanitize_filename("  x y  "), "x y");
+    }
+
+    #[test]
+    fn empty_and_only_invalid() {
+        assert_eq!(sanitize_filename(""), "");
+        assert_eq!(sanitize_filename("???"), "___");
+        assert_eq!(sanitize_filename("///"), "___");
+    }
 }
 
 pub fn process_file(path: &Path, config: &RenameConfig) -> RenamePreview {
