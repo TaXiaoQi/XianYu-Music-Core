@@ -15,6 +15,10 @@ mod semantic;
 mod tracks;
 mod types;
 
+pub use lyric_boundary::normalize_line_boundaries;
+
+mod lyric_boundary;
+
 pub use codec::decode_lyrics_file_bytes;
 pub use io::{
     get_song_lyrics, get_song_lyrics_for_edit, get_song_lyrics_payload, read_lyrics_file,
