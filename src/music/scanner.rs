@@ -329,6 +329,7 @@ pub fn derive_cover_cache_dir(db_path: &str) -> Option<std::path::PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use super::split_artist_names;
     use super::diff::{collect_scan_diff, DbSongSnapshot};
     use super::parser::{
         preferred_parse_workers_for_available, song_identity_missing, song_metadata_incomplete,
@@ -342,6 +343,51 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    // 与 Desktop src-tauri/src/music/scanner.rs 的 split_into_artist_names 同构锁定：
+    // 分隔符 [;,&/、] + feat. + with，trim 后小写判重保序，整段未被切开时回退原文。
+    #[test]
+    fn split_artist_names_多分隔符拆分并去重() {
+        assert_eq!(
+            split_artist_names("A; B / feat. C"),
+            vec!["A".to_string(), "B".to_string(), "C".to_string()]
+        );
+    }
+
+    #[test]
+    fn split_artist_names_小写判重保留首次原始大小写() {
+        assert_eq!(
+            split_artist_names("周杰伦、JAY & jay / 周杰伦"),
+            vec!["周杰伦".to_string(), "JAY".to_string()]
+        );
+    }
+
+    #[test]
+    fn split_artist_names_with与大小写分隔符() {
+        assert_eq!(
+            split_artist_names("A with B"),
+            vec!["A".to_string(), "B".to_string()]
+        );
+        assert_eq!(
+            split_artist_names("A FEAT. B"),
+            vec!["A".to_string(), "B".to_string()]
+        );
+    }
+
+    #[test]
+    fn split_artist_names_空段跳过与整段回退() {
+        // 纯分隔符串：所有切片 trim 后皆空 → 整段回退（桌面实现同样如此）
+        assert_eq!(split_artist_names(" ; / "), vec!["; /".to_string()]);
+        assert_eq!(
+            split_artist_names("  陈奕迅  "),
+            vec!["陈奕迅".to_string()]
+        );
+        // "feat" 不带点不是分隔符 → 整段回退
+        assert_eq!(
+            split_artist_names("A feat B"),
+            vec!["A feat B".to_string()]
+        );
+    }
 
     fn make_song(path: &str) -> Song {
         Song {
