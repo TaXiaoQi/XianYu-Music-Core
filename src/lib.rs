@@ -21,6 +21,7 @@ pub mod player;
 pub mod plugin_host;
 pub mod plugins;
 pub mod recognize;
+pub mod rebind_match;
 pub mod remote;
 pub mod security;
 pub mod settings_sync;
