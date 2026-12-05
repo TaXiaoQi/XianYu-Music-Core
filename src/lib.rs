@@ -28,4 +28,5 @@ pub mod security;
 pub mod settings_sync;
 pub mod statistics;
 pub mod toolbox;
+pub mod validation; // 账号字段校验单点实现
 pub mod version;
