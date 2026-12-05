@@ -10,6 +10,7 @@ pub mod lx_toplist;
 pub mod lyric_fetcher;
 pub mod lyric_formats;
 pub mod lyric_line;
+pub mod media_platform;
 pub mod lyrics; // 实现
 pub mod palette;
 pub mod playlist_fetcher;
