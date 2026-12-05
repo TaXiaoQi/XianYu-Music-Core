@@ -8,6 +8,7 @@
 // 不会出现在任何输出里。
 
 pub mod aliyun;
+pub mod auth_crypto;
 pub mod baidu;
 pub mod cloud_meta;
 pub mod ecloud189;
