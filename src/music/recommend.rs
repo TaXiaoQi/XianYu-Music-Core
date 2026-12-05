@@ -425,10 +425,198 @@ pub fn parse_dsl(value: &Value) -> Result<ParsedAlgorithm, &'static str> {
     })
 }
 
+// ─── 端侧批次工具单点（Mobile/Watch daily_recommend.dart 移植） ─────
+//
+// 基准：
+// - Mobile `lib/src/home/daily_recommend.dart`：`_localDateKey`(299)、
+//   `_intervalToMs`(293)、`_mulberry32`+`_imul`(268-279)、
+//   `_pickBatch`(688-700)、排除键构造(320-324) 与 `dedupKey`(187-192)；
+// - Watch `lib/src/home/daily_recommend.dart` 同构段（229-259、303-312、
+//   416-429）已逐行核对，算法完全一致。
+//
+// 两端已知差异（仅缓存 schema，算法无差）：Mobile 缓存键 `daily_recommend_v5`
+// （Mobile:266），Watch 为 `daily_recommend_v3`（Watch:225）；Watch 无网盘/
+// 本地候选段。缓存键漂移不影响本模块任何纯函数。
+
+/// 本地日期键（Dart `_localDateKey`）：`yyyy-MM-dd`（本地时区，补零）。
+pub fn local_date_key() -> String {
+    let offset = time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC);
+    let now = time::OffsetDateTime::now_utc().to_offset(offset);
+    format!("{:04}-{:02}-{:02}", now.year(), u8::from(now.month()), now.day())
+}
+
+/// 指定 UTC 毫秒时间戳的本地日期键（可测试形态；`now` 形态见 [`local_date_key`]）。
+pub fn local_date_key_at_millis(epoch_ms: i64) -> String {
+    let offset = time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC);
+    let secs = epoch_ms.div_euclid(1000);
+    let dt = match time::OffsetDateTime::from_unix_timestamp(secs) {
+        Ok(t) => t.to_offset(offset),
+        Err(_) => return String::new(),
+    };
+    format!("{:04}-{:02}-{:02}", dt.year(), u8::from(dt.month()), dt.day())
+}
+
+/// `"mm:ss"` → 毫秒（Dart `_intervalToMs`）：整串 trim 后须完全匹配
+/// `^(\d+):(\d+)$`，否则返回 0。
+pub fn interval_to_ms(interval: &str) -> i64 {
+    let re = regex::Regex::new(r"^(\d+):(\d+)$").unwrap();
+    let Some(m) = re.captures(interval.trim()) else {
+        return 0;
+    };
+    let minutes: i64 = m.get(1).unwrap().as_str().parse().unwrap_or(0);
+    let seconds: i64 = m.get(2).unwrap().as_str().parse().unwrap_or(0);
+    (minutes * 60 + seconds) * 1000
+}
+
+/// mulberry32 PRNG（Dart `_mulberry32`）：返回闭包，每次调用产出 `[0,1)`
+/// 随机数。按 Dart 语义用 64 位整数镜像 `toSigned(32)`/`>>>`/`_imul`
+/// （乘法掩码低 32 位后符号扩展），保证三端序列逐位一致。
+pub fn mulberry32(seed: u64) -> impl FnMut() -> f64 {
+    let mut a: i64 = (seed & 0xFFFF_FFFF) as i64;
+    let imul = |x: i64, y: i64| -> i64 {
+        (((x.wrapping_mul(y)) & 0xFFFF_FFFF) as u32) as i32 as i64
+    };
+    move || {
+        a = (a + 0x6D2B_79F5) & 0xFFFF_FFFF;
+        let mut t: i64 = ((a as u32) as i32) as i64; // a.toSigned(32)
+        t = imul(t ^ ((t as u64 >> 15) as i64), t | 1);
+        t = (t + imul(t ^ ((t as u64 >> 7) as i64), t | 61)) ^ t;
+        (((t ^ ((t as u64 >> 14) as i64)) & 0xFFFF_FFFF) as u32) as f64 / 4294967296.0
+    }
+}
+
+/// `_pickBatch` 的种子规则：`dailySeed + batch * 7919`（Dart int 运算，
+/// mulberry32 内部会 `toUnsigned(32)` 截断）。
+pub fn pick_batch_seed(daily_seed: i64, batch: i64) -> u64 {
+    (daily_seed.wrapping_add(batch.wrapping_mul(7919))) as u64
+}
+
+/// 端侧批次挑选（Dart `_pickBatch` 纯计算段）：Fisher-Yates 降序洗牌
+/// （`j = floor(rand() * (i + 1))`），再截断到 `max(1, count)` 条。
+/// 输入元素为候选歌曲 JSON（Value 原样克隆），返回洗牌截断后的新序列。
+pub fn shuffle_picked(items: &[serde_json::Value], seed: u64, count: usize) -> Vec<serde_json::Value> {
+    let mut pool: Vec<serde_json::Value> = items.to_vec();
+    let mut rand = mulberry32(seed);
+    for i in (1..pool.len()).rev() {
+        let j = (rand() * (i as f64 + 1.0)).floor() as usize;
+        pool.swap(i, j);
+    }
+    let take = count.max(1).min(pool.len());
+    pool.truncate(take);
+    pool
+}
+
+/// 排除键 / 去重键（Dart `'normTitle|normFirstArtist'`）：norm 为
+/// [`crate::music::match_norm::strong_norm`]（与 Dart `_normalizeText`
+/// 逐字符一致）+ [`crate::music::match_norm::first_artist`]。
+///
+/// 差异说明：Dart 侧 `dedupKey` 在任一归一结果为空时返回 null、排除集
+/// 构造跳过空 title；本函数为纯字符串拼接，调用方按需检查空段
+/// （或使用 [`recommend_dedup_key`] 获得可空语义）。
+pub fn recommend_exclusion_key(title: &str, artist: &str) -> String {
+    format!(
+        "{}|{}",
+        crate::music::match_norm::strong_norm(title),
+        crate::music::match_norm::strong_norm(&crate::music::match_norm::first_artist(artist))
+    )
+}
+
+/// 可空语义的去重键（Dart `dedupKey`）：任一归一结果为空 → None。
+pub fn recommend_dedup_key(title: &str, artist: &str) -> Option<String> {
+    let norm_title = crate::music::match_norm::strong_norm(title);
+    let norm_artist = crate::music::match_norm::strong_norm(&crate::music::match_norm::first_artist(artist));
+    if norm_title.is_empty() || norm_artist.is_empty() {
+        return None;
+    }
+    Some(format!("{}|{}", norm_title, norm_artist))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn local_date_key_shape() {
+        // 格式 yyyy-MM-dd 补零
+        let key = local_date_key();
+        let re = regex::Regex::new(r"^\d{4}-\d{2}-\d{2}$").unwrap();
+        assert!(re.is_match(&key), "bad key {key}");
+        // 本地时区下的毫秒 → 日期（与本地 now 的键一致或跨日边缘差一天）
+        let now_ms = time::OffsetDateTime::now_utc().unix_timestamp() * 1000;
+        let key2 = local_date_key_at_millis(now_ms);
+        assert!(key == key2 || local_date_key() == key2);
+    }
+
+    #[test]
+    fn interval_to_ms_dart_cases() {
+        assert_eq!(interval_to_ms("03:45"), 225_000);
+        assert_eq!(interval_to_ms("4:05"), 245_000);
+        assert_eq!(interval_to_ms(" 3:05 "), 185_000);
+        assert_eq!(interval_to_ms(""), 0);
+        assert_eq!(interval_to_ms("abc"), 0);
+        assert_eq!(interval_to_ms("1:2:3"), 0); // 非完全匹配
+        assert_eq!(interval_to_ms("12"), 0);
+        assert_eq!(interval_to_ms("-1:05"), 0);
+    }
+
+    #[test]
+    fn mulberry32_deterministic_and_in_range() {
+        let mut a = mulberry32(42);
+        let mut b = mulberry32(42);
+        for _ in 0..1000 {
+            let (x, y) = (a(), b());
+            assert_eq!(x, y);
+            assert!((0.0..1.0).contains(&x));
+        }
+        // 独立闭包各自推进，互不影响
+        let mut b2 = mulberry32(42);
+        for _ in 0..5 { b2(); }
+        assert_ne!(a(), b2());
+    }
+
+    #[test]
+    fn shuffle_picked_pick_batch_semantics() {
+        // 10 个候选、count=3：稳定且只取前 3
+        let items: Vec<serde_json::Value> =
+            (0..10).map(|i| json!({"i": i})).collect();
+        let got = shuffle_picked(&items, pick_batch_seed(123_456_789, 0), 3);
+        assert_eq!(got.len(), 3);
+        assert_eq!(got, shuffle_picked(&items, pick_batch_seed(123_456_789, 0), 3));
+        // batch 变化 → 种子变化 → 顺序变化（概率上必不同于此规模）
+        let next = shuffle_picked(&items, pick_batch_seed(123_456_789, 1), 3);
+        assert_ne!(got, next);
+        // count=0 → 仍取 1 条（Dart max(1, targetCount)）
+        assert_eq!(shuffle_picked(&items, 1, 0).len(), 1);
+        // count 超过池长 → 取全部
+        assert_eq!(shuffle_picked(&items, 1, 99).len(), 10);
+        // 空池 → 空
+        assert!(shuffle_picked(&[], 1, 3).is_empty());
+        // 结果为原池的一个排列（元素原样，无字段篡改）
+        let full = shuffle_picked(&items, 1, 10);
+        let mut sorted_a = full.clone();
+        let mut sorted_b = items.clone();
+        let key = |v: &serde_json::Value| v["i"].as_i64().unwrap();
+        sorted_a.sort_by_key(key);
+        sorted_b.sort_by_key(key);
+        assert_eq!(sorted_a, sorted_b);
+    }
+
+    #[test]
+    fn exclusion_key_matches_match_norm() {
+        use crate::music::match_norm::{first_artist, strong_norm};
+        // dedupKey：'normTitle|normFirstArtist'
+        assert_eq!(
+            recommend_exclusion_key("晴天 (Live)", "周杰伦 / 费玉清"),
+            format!("{}|{}", strong_norm("晴天"), strong_norm(&first_artist("周杰伦 / 费玉清")))
+        );
+        assert_eq!(recommend_exclusion_key("晴天 (Live)", "周杰伦 / 费玉清"), "晴天|周杰伦");
+        assert_eq!(recommend_exclusion_key("A・B～C!", "X、Y"), "abc|x");
+        // 可空语义（Dart dedupKey null 分支）
+        assert_eq!(recommend_dedup_key("(Live)", ""), None);
+        assert_eq!(recommend_dedup_key("", "周杰伦"), None);
+        assert!(recommend_dedup_key("晴天", "周杰伦").is_some());
+    }
 
     #[test]
     fn seed_matches_server_formula() {
