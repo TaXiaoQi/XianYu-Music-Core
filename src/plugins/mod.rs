@@ -4,6 +4,8 @@
 //! Dart 侧 PluginStore（SharedPreferences，与桌面端同 key 同 schema）管理，
 //! LX 直链解析由 Dart 编排层直接驱动插件引擎（对齐桌面端架构）。
 
+pub mod error_patterns;
+
 use crate::security::path_validator;
 use image::{GenericImageView, ImageEncoder};
 use std::collections::HashMap;
