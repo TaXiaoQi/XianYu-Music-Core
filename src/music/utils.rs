@@ -205,7 +205,66 @@ pub fn is_lossless_audio(codec: Option<&str>, format: &str) -> bool { // is_loss
   matches!(
     normalized.as_str(),
     "aif" | "aiff" | "alac" | "ape" | "dff" | "dsd" | "dsf" | "flac" | "pcm" | "wav" | "wv"
+      | "wavpack"
   )
+}
+
+// ---- 音频格式清单统一查询（对齐桌面五处 TS 清单） ----
+//
+// 桌面五处清单：
+// 1. footerQuality.ts:70 LOSSLESS_FORMATS：flac ape wav alac aiff dsd dff dsf wv wavpack
+// 2. audioQualityVerify.ts:5-7 AUDIO_EXT_PATTERN(.mp3 .flac .wav .m4a .aac .ape .ogg .wma)
+//    与 LOSSY_EXTENSIONS(.mp3 .m4a .aac .ogg .wma)
+// 3. cloudTypes.ts:273 CloudFile.audioExts：mp3 flac wav m4a aac ogg ape dsf dff wma
+//    opus aiff aif alac wv tak tta ac3 dts
+// 4. cloudFilename.ts:5-16 AUDIO_EXTS：mp3 flac m4a aac wav ogg opus ape wma aiff
+// 5. backupImportParse.ts:59 AUDIO_EXTENSIONS：flac mp3 wav ape ogg opus m4a aac wv dsf dff webm mp4
+
+/// 无损音频格式清单（桌面 LOSSLESS_FORMATS ∪ Core is_lossless_audio，含 pcm/aif 别名）。
+pub const LOSSLESS_AUDIO_FORMATS: &[&str] = &[
+  "flac", "ape", "wav", "alac", "aiff", "aif", "dsd", "dff", "dsf", "wv", "wavpack", "pcm",
+];
+
+/// 有损音频格式清单（桌面 audioQualityVerify LOSSY_EXTENSIONS 并集）。
+pub const LOSSY_AUDIO_FORMATS: &[&str] = &["mp3", "m4a", "aac", "ogg", "wma"];
+
+/// 五处桌面清单的音频扩展名并集（cloudTypes 的 19 项为最大集合，再并入 webm/mp4）。
+pub const AUDIO_EXTENSIONS_UNION: &[&str] = &[
+  "mp3", "flac", "wav", "m4a", "aac", "ogg", "ape", "dsf", "dff", "wma", "opus", "aiff", "aif",
+  "alac", "wv", "tak", "tta", "ac3", "dts", "webm", "mp4",
+];
+
+/// 无损格式清单查询。
+pub fn lossless_formats() -> &'static [&'static str] {
+  LOSSLESS_AUDIO_FORMATS
+}
+
+/// 有损格式清单查询。
+pub fn lossy_formats() -> &'static [&'static str] {
+  LOSSY_AUDIO_FORMATS
+}
+
+/// 五处清单并集的音频扩展名查询。
+pub fn audio_extensions() -> &'static [&'static str] {
+  AUDIO_EXTENSIONS_UNION
+}
+
+/// 与桌面 `AUDIO_EXT_PATTERN` / `AUDIO_EXTENSIONS` 等价的整体正则：
+/// `.(并集扩展名)$`，不区分大小写（小写化后再判等亦可，见 is_audio_extension）。
+pub fn audio_ext_pattern() -> &'static regex::Regex {
+  static PATTERN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+  PATTERN.get_or_init(|| {
+    regex::Regex::new(&format!(
+      r"(?i)\.({})$",
+      AUDIO_EXTENSIONS_UNION.join("|")
+    ))
+    .expect("build audio ext pattern")
+  })
+}
+
+/// 扩展名（不含点，大小写不限）是否在五处清单并集内。
+pub fn is_audio_extension(ext: &str) -> bool {
+  AUDIO_EXTENSIONS_UNION.contains(&ext.to_lowercase().as_str())
 }
 
 // ---- 整型收窄 ----
@@ -351,5 +410,49 @@ mod path_tests {
     );
     // 并列长度保持原始顺序；无命中返回 None
     assert_eq!(find_deepest_owning_root(&roots, r"E:\Elsewhere\a.flac"), None);
+  }
+}
+
+#[cfg(test)]
+mod format_tests {
+  use super::*;
+
+  #[test]
+  fn lossless_formats_覆盖桌面五处清单() {
+    for f in ["flac", "ape", "wav", "alac", "aiff", "dsd", "dff", "dsf", "wv", "wavpack"] {
+      assert!(lossless_formats().contains(&f), "缺少 {f}");
+    }
+    assert!(lossless_formats().contains(&"pcm"));
+  }
+
+  #[test]
+  fn lossy_formats_与桌面LOSSY_EXTENSIONS一致() {
+    assert_eq!(
+      lossy_formats().to_vec(),
+      vec!["mp3", "m4a", "aac", "ogg", "wma"]
+    );
+  }
+
+  #[test]
+  fn audio_ext_pattern_匹配扩展名并忽略大小写() {
+    assert!(audio_ext_pattern().is_match("song.FLAC"));
+    assert!(audio_ext_pattern().is_match("a.WV"));
+    assert!(audio_ext_pattern().is_match("x.WEBM"));
+    assert!(!audio_ext_pattern().is_match("cover.jpg"));
+    assert!(!audio_ext_pattern().is_match("notes.txt.flacx"));
+  }
+
+  #[test]
+  fn is_audio_extension_大小写不敏感() {
+    assert!(is_audio_extension("AIFF"));
+    assert!(is_audio_extension("tak"));
+    assert!(!is_audio_extension("exe"));
+  }
+
+  #[test]
+  fn is_lossless_audio_接受wavpack别名() {
+    assert!(is_lossless_audio(Some("WavPack"), ""));
+    assert!(is_lossless_audio(None, "wv"));
+    assert!(!is_lossless_audio(Some("aac"), ""));
   }
 }
