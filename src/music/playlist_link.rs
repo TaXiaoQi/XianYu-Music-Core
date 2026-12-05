@@ -206,6 +206,37 @@ fn platform_from_url(t: &str) -> SheetPlatform {
     }
 }
 
+/// 判断输入是否为「缺歌单 id 的 QQ 分享页链接」：y.qq.com 的
+/// playlist.html / taoge.html 分享页，提取不出任何歌单 id。
+///
+/// 背景（实测结论）：QQ 客户端部分分享路径产出无 id 链接
+/// （`i2.y.qq.com/n3/other/pages/details/playlist.html?platform=118&…&hosteuin=…`），
+/// 抓页返回 200 且 `window.__ssrFirstPageData__={"error":{}}`（正文「歌单不存在」）；
+/// 页面 bundle 明确要求 query.id 必须存在才发请求，hosteuin 仅是加密的
+/// 分享者 uin（API `uniform_get_Dissinfo` 的 enc_host_uin 伴随参数），
+/// 链接本身不含歌单身份，任何接口都换不出 disstid。
+/// 调用方识别到此形态应跳过「把 URL 当关键词直传插件」的链路
+/// （部分插件 URL 正则有缺陷，会把链接当搜索词导入到无关歌单），
+/// 直接走宿主 QQ 抓取兜底；仍失败则终止该音源导入。
+pub fn qq_share_link_missing_id(text: &str) -> bool {
+    let t = text.trim().to_lowercase();
+    if !t.contains("y.qq.com") {
+        return false;
+    }
+    let share_page = t.contains("playlist.html") || t.contains("taoge.html");
+    if !share_page {
+        return false;
+    }
+    static ID: once_cell_lite::OnceCell<Regex> = once_cell_lite::OnceCell::new();
+    let has_id = ID
+        .get_or_init(|| {
+            Regex::new(r#"[?&]id=\d+|/playlist/\d+|/playsquare/\d+|"?(disstid|dissid)"?\s*:"#)
+                .unwrap()
+        })
+        .is_match(&t);
+    !has_id
+}
+
 /// 极简 OnceCell：本项目不额外引入 once_cell 依赖，用 std 同步原语实现。
 mod once_cell_lite {
     use std::sync::OnceLock;
@@ -433,5 +464,41 @@ mod tests {
             assert_eq!(got.platform, SheetPlatform::Qq);
             assert_eq!(got.id, "12345678");
         }
+    }
+
+    #[test]
+    fn qq_share_link_missing_id_detects_feedback_link() {
+        // 反馈原文形态：n3 分享页无 id 参数（hosteuin 按反馈拼，尾部截断）
+        let raw = "https://i2.y.qq.com/n3/other/pages/details/playlist.html?platform=118&appshare=android_qq&appversion=20090508&hosteuin=oK6kowEAoK4z7eS5NK4F7i-";
+        assert!(qq_share_link_missing_id(raw));
+        assert!(normalize_sheet_link_keyword(raw).is_none());
+        // 混合分享文本同样命中
+        assert!(qq_share_link_missing_id(&format!(
+            "分享歌单 {raw} 快听"
+        )));
+        // taoge.html 无 id 同理
+        assert!(qq_share_link_missing_id(
+            "https://i.y.qq.com/n2/m/share/details/taoge.html?hosteuin=abc"
+        ));
+    }
+
+    #[test]
+    fn qq_share_link_missing_id_negative_cases() {
+        // 带 id 的正常链接不算缺 id
+        assert!(!qq_share_link_missing_id(
+            "https://i.y.qq.com/n2/m/share/details/taoge.html?hosteuin=abc&id=8722212590"
+        ));
+        assert!(!qq_share_link_missing_id(
+            "https://i2.y.qq.com/n3/other/pages/details/playlist.html?id=2301168231&hosteuin="
+        ));
+        // id=0 仍算带 id（直传宿主抓取按既有逻辑处理）
+        assert!(!qq_share_link_missing_id(
+            "https://i.y.qq.com/n2/m/share/details/taoge.html?hosteuin=abc&id=0"
+        ));
+        // 非 QQ 分享页不受影响
+        assert!(!qq_share_link_missing_id(
+            "https://music.163.com/playlist?id=7268074324"
+        ));
+        assert!(!qq_share_link_missing_id("https://y.qq.com/n/yqq/album.html"));
     }
 }

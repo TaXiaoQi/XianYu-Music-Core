@@ -1,0 +1,59 @@
+<!DOCTYPE html><html lang="zh-CN"><head>
+    <meta charset="utf-8">
+    <title>QQ音乐</title>
+    <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=0,viewport-fit=cover">
+    <meta name="format-detection" content="telephone=no">
+    <meta name="description" content="QQ音乐，发现更多好音乐。">
+    <meta name="keywords" content="直播,专辑,歌曲,视频,歌手,QQ音乐">
+    <script>(function (e, d, a) {
+    var b = 'orientationchange' in e ? 'orientationchange' : 'resize',
+        f = d.documentElement;
+    f.style = 'width:100vw';
+    if (f.style.width.match('vw')) {
+        return true;
+    }
+    function c() {
+        switch (a) {
+            case 'height':
+                var h = Math.max(f.clientHeight, e.innerHeight),
+                    g = 100 * (h / 667) || 100;
+                break;
+            default:
+                var h = Math.max(f.clientWidth, e.innerWidth),
+                    g = 100 * (h / 375) || 100;
+        }
+        if (g < 60) {
+            g = 60;
+        }
+        if (g > 120) {
+            g = 120;
+        }
+        f.style.fontSize = g + 'px';
+    }
+    e.addEventListener(b, c, false);
+    c();
+})(window, document, 'width');
+</script>
+    <script src="//y.qq.com/component/m/qmfe-assets-retry/index.umd.js?max_age=2592000"></script>
+    <script src="//y.qq.com/component/m/qmfe-fqm-sdk/dist/index.js?max_age=2592000"></script>
+    <script>!function(){"use strict";function t(t){return"function"==typeof t}var n=document,e=setTimeout,i=window,r=window,a=r.innerHeight,o=r.localStorage,c=r.MutationObserver,f=r.performance,u=r.Promise,s=(f&&f.timing||{}).navigationStart;f&&f.getEntriesByType&&f.getEntriesByType("navigation")[0];var d=location.pathname,m=JSON.parse,v=JSON.stringify,l=i.TTI_LIMIT,g=!!(s&&c&&u),h=l||1e4,p="spd-"+d;function y(t){if(t)try{o.setItem(p,v(t))}catch(t){}}function E(){try{return o.removeItem(p)}catch(t){}}function N(t){return(t>0?t:Date.now())-s}function I(t){var n=t.textContent;return n&&n.trim()}function S(t){var n=t&&t.tagName;return n&&!/^(?:HEAD|META|LINK|STYLE|SCRIPT)$/.test(n)}function T(t){return t&&1===t.nodeType&&I(t)&&S(t.parentElement)}var M=[];n.addEventListener("DOMContentLoaded",function(){M.length>0&&M.forEach(function(t){t()}),M=null});var b,w,L,x,C={},k=[],A=[],D={},O={visit_id:Math.random().toString(36).slice(2)+Math.random().toString(36).slice(2)},B=[],P=1,_=!1,G="";function H(t){var n=t.tagName,e=t.id;if(e)return n+"#"+e;var i=t.className;return i&&(i=(""+i).split(" ")[0])?n+"."+i:n||""}function J(t){var e,i,r=0;if(t!==n.body&&(e=t.getBoundingClientRect()).top<a&&e.width>0&&e.height>0)if("IMG"!==t.tagName)(I(t)||"none"!==getComputedStyle(t).backgroundImage)&&(r=1,(i=t.childNodes)&&i[0]&&(r+=$(i)));else if(t.src){r=t.getAttribute&&+t.getAttribute("data-spd-score")||1}return r}function R(){var t,n,i,r,a;function o(){r=N(),(a=r-i)-P<10?P<16?P*=2:P<25?P+=1:P=25:a>50&&(P=Math.max(1,P/2)),r-i>50&&(n=r),r-n<1e3&&r<h?c():(O.tti=n,y(O))}function c(){_||(i=N(),t||(t=n=i),x=e(o,P))}clearTimeout(x),c()}function K(t,n){if(!_&&t>0){var e=N(),i={t:e,s:t,m:0,p:b,n:n||""};b=i,O.fcp=O.fcp||e,!O.fcpNode&&n&&(O.fcpNode=n);for(var r=i;i=i.p;)e-i.t>50?delete i.p:(t+=i.s,i.s>r.s&&(r=i));t>=(w?w.m:0)&&(r.m=t,w!==r&&(w=r,O.fmp=r.t,O.fmpNode=r.n,a=R,M?M.push(a):a()))}var a}function Y(){var t=J(this);if(t>0)try{K(t,H(this))}catch(n){K(t)}this.removeEventListener("load",Y)}function $(t){for(var n=0,e=0,i=t.length;e<i;e++){var r=t[e];if("IMG"===r.tagName)r.addEventListener("load",Y);else if(S(r)){var a=J(r);if(a>0&&(!G||a>n))try{G=H(r)}catch(t){}n+=a}else T(r)&&(n+=1)}return n}function j(t,n){s&&t>0&&n>=0&&n<3e4&&(n|=0,!g||22!=t&&23!=t?A[t]=n:(O[22==t?"fmp":"tti"]=n,y(O),_=!0,L&&L.disconnect()))}function q(){var n=C.report;t(n)&&n()}if(C={version:5,enabled:g,flag:k,timing:A,_timing:A,start:s,now:N,last:function(){try{var t=o.getItem(p);return t&&(t=m(t)),t}catch(t){}}(),result:O,extra:void 0,ready:function(n){t(n)&&(B?B.push(n):n(O))},init:function(t){for(var n=0,e=t&&t.flag||[];n<e.length;n++)k[n]=e[n];t&&t.extra&&(C.extra=t.extra)},mark:function(t,n){j(t,N(n)),q()},markStart:function(t,n){D[t]=N(n)},markEnd:function(t,n){D[t]>=0&&(j(t,N(n)-D[t]),q(),delete D[t])}},g){E(),(L=new c(function(t){if(!_){G="";var n=0;t.forEach(function(t){n+=$(t.addedNodes)}),K(n,G)}})).observe(n,{childList:!0,subtree:!0});e(function(){B&&(E(),L.disconnect(),O.tti||(O.tti=N()),B.forEach(function(t){return t(O)}),_=!0,B=null)},h)}i.SPD=C}();</script>
+    <link rel="stylesheet" href="//y.qq.com/mediastyle/mobile/project_v9/skin_2.css?max_age=2592000">
+<link href="//y.qq.com/n3/other/pages/details/playlist.45b3a08ad.css?max_age=6048000" rel="stylesheet"><script>window.__ssrFirstPageData__="{\"error\":{}}"</script><script>window.__renderMode__= 1</script></head>
+
+<body>
+    <section id="js_app" class="wrap"><div class="server_error_page" aria-label="错误页提示"><img src="https://y.qq.com/music/common/upload/t_cm3_photo_publish/7196237.png?max_age=2592000" aria-hidden="true" class="error_img"><div class="error_text">歌单不存在!</div><button class="error_btn" aria-label="重试">重试</button></div></section>
+    <script>
+        window.forbidOpenInMusic = 1;
+    </script>
+    <script src="//y.qq.com/lib/commercial/h5/polyfill.min.js?max_age=2592000"></script>
+    <script src="//y.qq.com/lib/commercial/h5/react-18.2.0.min.js?max_age=2592000"></script>
+    <script src="//y.qq.com/lib/commercial/h5/react-dom-18.2.0.min.js?max_age=2592000"></script>
+    <script src="//y.qq.com/lib/commercial/h5/music-react-2.3.0.min.js?max_age=604800&amp;app=qqmusic"></script>
+    <script crossorigin="" src="//y.qq.com/lib/commercial/h5/music-lite-init-1.0.1.min.js?max_age=604800"></script>
+    <script>
+        SPD.init({ flag: [1649, 1, 460] });
+        FQM.init({ appId: '5289ca0c-5ff9-4079-9d09-5826c195e541' });
+    </script>
+<script src="//y.qq.com/n3/other/pages/details/playlist.d2b6dfa2a1dc4d2623f0.bundle.js?max_age=6048000"></script>
+
+<script>window.__SSR_SPD_MARK__={"serverBundleFetch":"0.07","generateDocument":"0.36","getInitialProps":"0.08","renderToString":"0.32","serverTotal":"1.66"};if(window.SPD){window.SPD.timing['26']=0.08;window.SPD.timing['27']=1.66}</script></body></html>

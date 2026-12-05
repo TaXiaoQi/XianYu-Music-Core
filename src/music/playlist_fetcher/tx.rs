@@ -232,7 +232,15 @@ async fn resolve_tx_share_url(url: &str) -> Option<String> {
         Value::String(s) => s.clone(),
         other => serde_json::to_string(other).unwrap_or_default(),
     };
+    extract_tx_id_from_page(&body_text)
+}
 
+/// 从 QQ 分享页 HTML/JSON 文本提取歌单 id（纯函数，供单测 fixture 复用）。
+/// 依次按多组正则提取（对齐前端 resolveTxShareUrl 的正则组）：
+/// `id=(\d+)` / `/playlist/(\d+)` / `/playsquare/(\d+)`，再补 SSR 数据内嵌
+/// 的 `"disstid"` / `"dissid"`（n3 新分享页把歌单数据内嵌在
+/// `window.__ssrFirstPageData__`，字段名 disstid）。
+fn extract_tx_id_from_page(body_text: &str) -> Option<String> {
     let patterns = [
         r"id=(\d+)",
         r"/playlist/(\d+)",
@@ -244,7 +252,7 @@ async fn resolve_tx_share_url(url: &str) -> Option<String> {
         let Ok(re) = regex::Regex::new(pattern) else {
             continue;
         };
-        if let Some(m) = re.captures(&body_text).and_then(|c| c.get(1)) {
+        if let Some(m) = re.captures(body_text).and_then(|c| c.get(1)) {
             return Some(m.as_str().to_string());
         }
     }
@@ -290,6 +298,38 @@ mod tests {
     #[test]
     fn get_tx_list_id_returns_none_when_no_match() {
         assert_eq!(get_tx_list_id("https://y.qq.com/n/yqq/album.html"), None);
+    }
+
+    #[test]
+    fn extract_tx_id_from_ssr_first_page_data() {
+        // n3 新分享页带 id 时把歌单数据内嵌在 window.__ssrFirstPageData__，
+        // 字段名 disstid（实测页面结构拼装的样例）
+        let html = r#"<script>window.__ssrFirstPageData__={"error":{},"code":0,"data":{"disstid":2301168231,"diss_name":"测试歌单","songlist":[]}}</script>"#;
+        assert_eq!(
+            extract_tx_id_from_page(html),
+            Some("2301168231".to_string())
+        );
+    }
+
+    #[test]
+    fn extract_tx_id_from_n3_no_id_error_page() {
+        // 实测抓回的真实页面：无 id 的 n3 分享链接返回 200，页面
+        // __ssrFirstPageData__ 只有 {"error":{}}，正文为「歌单不存在」
+        let html = include_str!("../fixtures/playlist/tx_share_n3_no_id.html");
+        assert_eq!(extract_tx_id_from_page(html), None);
+        // hosteuin/appshare 等参数不参与 id 提取
+        assert_eq!(
+            extract_tx_id_from_page(
+                "playlist.html?platform=118&appshare=android_qq&hosteuin=oK6kowEAoK4z7eS5NK4F7i-"
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn extract_tx_id_prefers_url_param_over_ssr() {
+        let html = r#"playlist.html?id=8722212590&hosteuin=xx<script>__ssrFirstPageData__={"disstid":1111}"#;
+        assert_eq!(extract_tx_id_from_page(html), Some("8722212590".to_string()));
     }
 
     #[test]
