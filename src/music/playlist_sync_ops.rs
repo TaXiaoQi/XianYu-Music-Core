@@ -757,10 +757,6 @@ mod tests {
         json!({ "path": path, "title": title, "name": title, "artist": artist, "duration": duration })
     }
 
-    fn state(playlists: Value) -> Value {
-        json!({ "playlists": playlists })
-    }
-
     fn run(state_v: &Value, ops: Value) -> ApplyResult {
         apply_sync_ops(state_v, &ops).expect("apply_sync_ops 失败")
     }

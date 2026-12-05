@@ -236,11 +236,6 @@ impl QueueProducer {
         self.channels
     }
 
-    /// 槽里是否已有下一首（准备阶段用它避免重复准备）。
-    pub fn has_pending(&self) -> bool {
-        self.slot.lock().map(|g| g.is_some()).unwrap_or(false)
-    }
-
     /// 交接槽的共享句柄（准备线程写入用）。
     pub fn slot(&self) -> NextSlot {
         self.slot.clone()

@@ -5,10 +5,8 @@
 // =========================================================================
 
 pub const AAUDIO_OK: i32 = 0;
-pub const AAUDIO_ERROR_TIMEOUT: i32 = -13;
 pub const AAUDIO_SHARING_MODE_EXCLUSIVE: i32 = 0;
 pub const AAUDIO_SHARING_MODE_SHARED: i32 = 1;
-pub const AAUDIO_FORMAT_INVALID: i32 = 0;
 pub const AAUDIO_FORMAT_PCM_I16: i32 = 1;
 pub const AAUDIO_FORMAT_PCM_FLOAT: i32 = 2;
 pub const AAUDIO_FORMAT_PCM_I24_PACKED: i32 = 3;

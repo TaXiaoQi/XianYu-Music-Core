@@ -206,29 +206,6 @@ pub fn merge_artist_scores(
     merged
 }
 
-/// 同 [`merge_artist_scores`]，键为 (song_name, singer)。
-pub fn merge_song_scores(
-    play_rows: &[(String, String, i64)],
-    like_rows: &[(String, String, i64)],
-) -> Vec<(String, String, i64)> {
-    let mut scores: std::collections::HashMap<(String, String), i64> =
-        std::collections::HashMap::new();
-    for (n, s, c) in play_rows {
-        *scores.entry((n.clone(), s.clone())).or_insert(0) += *c;
-    }
-    for (n, s, c) in like_rows {
-        if n.is_empty() {
-            continue;
-        }
-        *scores.entry((n.clone(), s.clone())).or_insert(0) += c * LIKE_WEIGHT;
-    }
-    let mut merged: Vec<(String, String, i64)> =
-        scores.into_iter().map(|((n, s), c)| (n, s, c)).collect();
-    merged.sort_by(|a, b| b.2.cmp(&a.2));
-    merged.truncate(TOP_LIMIT);
-    merged
-}
-
 /// 按播放总量选择三类权重 (artist, song, fresh)（对齐 Server 分段）。
 pub fn select_weights(total_plays: i64) -> (f64, f64, f64) {
     if total_plays >= 40 {

@@ -1372,19 +1372,6 @@ pub fn get_folder_children(
     Ok(children)
 }
 
-/// 解析歌曲路径排序模式字符串到枚举。
-pub fn parse_library_song_sort_mode(s: &str) -> Result<LibrarySongSortMode, String> {
-    match s {
-        "title" => Ok(LibrarySongSortMode::Title),
-        "artist" => Ok(LibrarySongSortMode::Artist),
-        "addedAt" => Ok(LibrarySongSortMode::AddedAt),
-        "addedAtAsc" => Ok(LibrarySongSortMode::AddedAtAsc),
-        "fileModifiedAt" => Ok(LibrarySongSortMode::FileModifiedAt),
-        "fileModifiedAtAsc" => Ok(LibrarySongSortMode::FileModifiedAtAsc),
-        other => Err(format!("未知排序模式: {other}")),
-    }
-}
-
 /// 解析文件夹视图排序模式字符串到枚举。
 pub fn parse_folder_song_sort_mode(s: &str) -> Result<FolderSongSortMode, String> {
     match s {

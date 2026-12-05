@@ -254,11 +254,6 @@ where
         }
     }
 
-    /// 通道容量（块数），供播放引擎估算缓冲水量。
-    pub fn channel_capacity(&self) -> usize {
-        CHANNEL_BLOCKS
-    }
-
     /// 采样率。
     pub fn sample_rate(&self) -> u32 {
         self.sample_rate
