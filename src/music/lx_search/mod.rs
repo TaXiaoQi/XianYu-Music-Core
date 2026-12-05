@@ -262,20 +262,8 @@ pub fn format_play_time(seconds: f64) -> String {
 ///
 /// 搜索接口只返回 `album.picId`、不返回 `picUrl`，需本地推导：
 /// picId 与固定密钥逐字节异或 → MD5 → base64（`/`→`_`、`+`→`-`）。
-fn wy_encrypt_pic_id(pic_id: &str) -> String {
-    const MAGIC: &[u8] = b"3go8&$8*3*3h0k(2)2";
-    let xored: Vec<u8> = pic_id
-        .as_bytes()
-        .iter()
-        .enumerate()
-        .map(|(i, &b)| b ^ MAGIC[i % MAGIC.len()])
-        .collect();
-    let digest = md5::compute(&xored);
-    base64::engine::general_purpose::STANDARD
-        .encode(digest.0)
-        .replace('/', "_")
-        .replace('+', "-")
-}
+/// （实现已提升至 `crate::music::cover_url::encrypt_netease_pic_id`，此处委托。）
+use crate::music::cover_url::encrypt_netease_pic_id;
 
 /// 由网易云专辑的 picId 构造封面 URL。
 ///
@@ -299,7 +287,7 @@ fn wy_cover_url(album: &serde_json::Value) -> Option<String> {
     }
     Some(format!(
         "https://p1.music.126.net/{}/{}.jpg",
-        wy_encrypt_pic_id(&pic_id),
+        encrypt_netease_pic_id(&pic_id),
         pic_id
     ))
 }
@@ -380,18 +368,8 @@ pub fn format_singer_name(singers: &serde_json::Value, name_key: &str) -> String
 }
 
 /// 构造酷我封面 URL（把开头尺寸段替换为目标尺寸）
-static KUWO_SIZE_RE: OnceLock<Regex> = OnceLock::new();
-
-fn build_kuwo_cover_url(web_albumpic_short: &str, size: u32) -> Option<String> {
-    let short = web_albumpic_short.trim().trim_start_matches('/');
-    if short.is_empty() {
-        return None;
-    }
-    // 把开头的尺寸段换成目标尺寸（120/xxx → 500/xxx）
-    let re = KUWO_SIZE_RE.get_or_init(|| Regex::new(r"^\d+/").unwrap());
-    let sized = re.replace(short, format!("{}/", size));
-    Some(format!("https://img3.kuwo.cn/star/albumcover/{}", sized))
-}
+/// （实现已提升至 `crate::music::cover_url::build_kuwo_album_cover_url`，此处委托。）
+use crate::music::cover_url::build_kuwo_album_cover_url as build_kuwo_cover_url;
 
 /// 构造酷狗封面 URL（替换 {size} 占位符并升级为 HTTPS）
 pub fn build_kugou_cover_url(url: &str, size: u32) -> Option<String> {

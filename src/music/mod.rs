@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod cover_url; // 封面 URL 纯函数单点实现（网易 picId 加密 / 酷我封面尺寸归一）
 pub mod covers; // 实现
 pub mod cue; // 实现
 pub mod files; // 实现

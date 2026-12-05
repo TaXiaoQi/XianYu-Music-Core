@@ -53,7 +53,6 @@ fn normalize_one(line: &Map<String, Value>, next_start: Option<i64>) -> (i64, Ve
     // 2) 行时长下限 40ms
     end_ms = end_ms.max(start_ms as f64 + 40.0);
     let end_ms = end_ms.round() as i64;
-    let end_sec = end_ms as f64 / 1000.0;
 
     // 3) 词级规整 + 4) 多字词拆分
     let mut out_words = Vec::new();
