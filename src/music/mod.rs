@@ -4,6 +4,7 @@ pub mod covers; // 实现
 pub mod cue; // 实现
 pub mod files; // 实现
 pub mod library; // 实现
+pub mod library_platform; // 本地音乐文件管理的平台能力矩阵（目录授权/扫描/删除/排序单一事实源）
 pub mod lx_catalog;
 pub mod match_norm; // 歌名/歌手匹配归一化三类规则单点实现
 pub mod lx_recommend_sheets;
