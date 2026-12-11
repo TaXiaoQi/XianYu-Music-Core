@@ -665,6 +665,8 @@ fn run_coreaudio_playback(
     // 1. 预构建流缓存直读 Reader（在线歌曲，对齐 android/ohos 共享路径）
     let mut cache_state: Option<crate::player::stream_cache::StreamingTempFileState> = None;
     let mut cache_diag: Option<CacheDiag> = None;
+    // 流缓存路径记录缓存文件位置：解码探测失败时清除坏缓存（见 decoder open Err 分支）
+    let mut poisoned_cache_path: Option<String> = None;
     let stream_reader: Option<Box<dyn crate::player::stream_cache::ReadSeek + Send + Sync>> =
         match request.stream_cache_url.as_deref() {
             None => None,
@@ -689,17 +691,10 @@ fn run_coreaudio_playback(
                     download_error: state.download_error.clone(),
                 });
                 cache_state = Some(state.clone());
-                let deadline = std::time::Instant::now() + Duration::from_secs(8);
-                while !crate::player::stream_cache::is_buffer_ready(&state) {
-                    if let Some(err) = state.download_error() {
-                        let _ = init_tx.send(Err(format!("流缓存下载失败: {err}")));
-                        return;
-                    }
-                    if !running.load(Ordering::Relaxed) || std::time::Instant::now() >= deadline {
-                        let _ = init_tx.send(Err("流缓存缓冲超时".to_string()));
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(20));
+                poisoned_cache_path = Some(state.path.clone());
+                if let Err(e) = crate::player::stream_cache::wait_buffer_ready(&state, &running) {
+                    let _ = init_tx.send(Err(e));
+                    return;
                 }
                 match state.new_reader_with_decryption() {
                     Ok(r) => Some(r),
@@ -719,7 +714,19 @@ fn run_coreaudio_playback(
     ) {
         Ok(d) => d,
         Err(e) => {
-            let _ = init_tx.send(Err(format!("打开音频文件失败: {e}")));
+            // 流缓存内容解码必败（错误页/非音频负载）→ 清坏缓存防跨重启中毒
+            let note = poisoned_cache_path
+                .as_deref()
+                .map(crate::player::stream_cache::invalidate_poisoned_cache)
+                .map(|head| {
+                    if head.is_empty() {
+                        "（已清除坏缓存）".to_string()
+                    } else {
+                        format!("（已清除坏缓存，内容头: {head}）")
+                    }
+                })
+                .unwrap_or_default();
+            let _ = init_tx.send(Err(format!("打开音频文件失败: {e}{note}")));
             return;
         }
     };

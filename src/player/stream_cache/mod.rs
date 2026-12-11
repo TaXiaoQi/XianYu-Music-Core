@@ -357,6 +357,94 @@ pub fn is_buffer_ready(state: &StreamingTempFileState) -> bool {
     state.downloaded_bytes() >= MIN_BUFFER_BYTES || state.is_download_finished()
 }
 
+/// 起播前等待最小缓冲就绪（DSP 管线三个输出后端共用）。
+///
+/// 自适应等待：下载停滞（无字节增长）达 8s 或总等待超 12s 才报超时；
+/// 只要有字节持续推进就顺延停滞期限，避免「慢速但活着」的 CDN 因固定
+/// 8s 死等被误判失败（表现为音效无声失效回退系统播放器）。
+/// 上限 12s 刻意低于调用方流缓存路径的 15s 初始化窗口，确保超时原因
+/// 以「流缓存缓冲超时」上报，而不是被外层吞成「AAudio 管线初始化超时」。
+/// 下载报错立即失败；`running` 被清（用户切歌停管线）立即中止。
+/// 错误信息附带等待/缓冲进度，便于从日志区分「连接停滞」与「慢速源」。
+pub fn wait_buffer_ready(
+    state: &StreamingTempFileState,
+    running: &AtomicBool,
+) -> Result<(), String> {
+    const STALL_WINDOW: Duration = Duration::from_secs(8);
+    const MAX_WAIT: Duration = Duration::from_secs(12);
+    let started = std::time::Instant::now();
+    let mut stall_deadline = started + STALL_WINDOW;
+    let mut last_bytes: u64 = 0;
+    loop {
+        if let Some(err) = state.download_error() {
+            return Err(format!("流缓存下载失败: {err}"));
+        }
+        if is_buffer_ready(state) {
+            return Ok(());
+        }
+        let now = std::time::Instant::now();
+        let elapsed = now.saturating_duration_since(started);
+        if !running.load(Ordering::Relaxed)
+            || now >= stall_deadline
+            || elapsed >= MAX_WAIT
+        {
+            return Err(format!(
+                "流缓存缓冲超时(等待{}ms，已缓冲{}/{}B)",
+                elapsed.as_millis(),
+                state.downloaded_bytes(),
+                MIN_BUFFER_BYTES
+            ));
+        }
+        let bytes = state.downloaded_bytes();
+        if bytes > last_bytes {
+            last_bytes = bytes;
+            stall_deadline = now + STALL_WINDOW;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// 判定缓存内容为坏（解码探测失败，如音源返回错误页/非音频负载）：
+/// 摘要文件头 64 字节供日志诊断，删除缓存条目与文件，下次起播重新下载。
+/// 坏缓存不清理会跨重启持续中毒：is_buffer_ready 命中「下载完成」秒过，
+/// 探测又必败，表现为音效彻底失效（重装/重启都救不回）。
+/// 返回可打印的内容头摘要（文件不存在时为空串）。
+pub fn invalidate_poisoned_cache(path: &str) -> String {
+    let head = std::fs::File::open(path)
+        .and_then(|mut f| {
+            let mut buf = [0u8; 64];
+            let n = f.read(&mut buf)?;
+            Ok(buf[..n].to_vec())
+        })
+        .map(|bytes| {
+            bytes
+                .iter()
+                .map(|&b| {
+                    if (0x20..0x7f).contains(&b) {
+                        (b as char).to_string()
+                    } else {
+                        format!("\\x{b:02x}")
+                    }
+                })
+                .collect::<String>()
+        })
+        .unwrap_or_default();
+    if let Ok(mut mgr) = cache().lock() {
+        let hash = mgr
+            .entries
+            .iter()
+            .find(|(_, e)| e.path.to_string_lossy() == path)
+            .map(|(h, _)| h.clone());
+        if let Some(h) = hash {
+            if let Some(removed) = mgr.entries.remove(&h) {
+                mgr.current_size = mgr.current_size.saturating_sub(removed.size);
+            }
+        }
+    }
+    let _ = std::fs::remove_file(path);
+    head
+}
+
 /// 检查指定 URL 是否已缓存且下载完成。
 /// 用于播放前探测：若已缓存则直接复用，跳过插件重复请求（Baka 等前置请求易失败的音源）。
 pub fn is_url_cached(url: &str) -> bool {

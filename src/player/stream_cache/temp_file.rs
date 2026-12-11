@@ -92,6 +92,19 @@ pub fn take_eof_diag() -> Option<String> {
     slot.lock().ok().and_then(|mut g| g.take())
 }
 
+/// 本地文件源在瞬态 0 读重试耗尽后仍读到 0 字节时，写入同一诊断槽：
+/// 与流缓存 readerEOF 共用通道，解码线程 EOF 死亡消息自动携带
+/// 「0 读发生位置与文件长度」，定位 FUSE 层异常 vs 文件真截断。
+#[cfg(any(target_os = "android", target_env = "ohos", target_os = "ios"))]
+pub fn record_local_eof_diag(pos: u64, file_len: u64, retries: u32) {
+    let slot = LAST_EOF_DIAG.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(mut g) = slot.lock() {
+        *g = Some(format!(
+            "localEOF[retries={retries}] pos={pos} file_len={file_len}"
+        ));
+    }
+}
+
 impl Seek for StreamingTempFileReader {
     fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
         let target = match pos {

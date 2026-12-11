@@ -99,6 +99,71 @@ impl symphonia::core::io::MediaSource for StreamCacheMediaReader {
     }
 }
 
+/// 本地文件重试读取器：Android 11 起 /storage 经 FUSE 访问，SD 卡上的文件
+/// 实测存在瞬态 0 字节读（真机日志：DSP 管线播 SD 卡 MP3，解码一个块后
+/// next_packet 即报 "end of stream" 秒死，同文件 ExoPlayer 正常，且任意
+/// 起始位置可复现）。symphonia 的 MediaSourceStream 对底层 read 返回 Ok(0)
+/// 一律判为终结 EOF 且不重试；这里在读位置仍在文件范围内时有界重试，
+/// 把「瞬态 0 读」与「真实 EOF」区分开，重试耗尽仍 0 读则如实上抛。
+pub struct LocalFileRetryReader {
+    file: std::fs::File,
+    /// 打开时的文件大小：0 读是否可疑的判定基准（读位置仍在范围内）。
+    file_len: u64,
+}
+
+impl LocalFileRetryReader {
+    /// 重试预算：6 次 × 20ms ≈ 120ms，覆盖瞬态 FUSE 读失败；
+    /// 持续性 0 读（文件被并发截断/损坏）仍按 EOF 收场，交由外层回退。
+    const MAX_RETRIES: u32 = 6;
+
+    fn new(file: std::fs::File) -> std::io::Result<Self> {
+        let file_len = file.metadata()?.len();
+        Ok(Self { file, file_len })
+    }
+}
+
+impl std::io::Read for LocalFileRetryReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let mut retries = 0u32;
+        loop {
+            let n = self.file.read(buf)?;
+            if n == 0 && !buf.is_empty() {
+                let pos = self.file.stream_position().unwrap_or(u64::MAX);
+                if pos < self.file_len {
+                    if retries >= Self::MAX_RETRIES {
+                        crate::player::stream_cache::record_local_eof_diag(
+                            pos,
+                            self.file_len,
+                            retries,
+                        );
+                        return Ok(0);
+                    }
+                    retries += 1;
+                    std::thread::sleep(Duration::from_millis(20));
+                    continue;
+                }
+            }
+            return Ok(n);
+        }
+    }
+}
+
+impl std::io::Seek for LocalFileRetryReader {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        self.file.seek(pos)
+    }
+}
+
+impl symphonia::core::io::MediaSource for LocalFileRetryReader {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.file_len)
+    }
+}
+
 impl SymphoniaDecoder {
     /// `stream_reader`：预构建的流缓存 Reader（在线直读，对齐桌面端
     /// StreamingTempFile 模型）。Some 时跳过文件/HTTP 源构造，`path` 仅用于
@@ -150,26 +215,31 @@ impl SymphoniaDecoder {
 
             let is_qmc = header_len >= 4 && looks_like_qmc_encrypted(&header[..header_len]);
 
+            // 本地文件统一套瞬态 EOF 重试（普通与 QMC 分支共用）：SD 卡经
+            // FUSE 访问存在瞬态 0 字节读，symphonia 会把它误判为终结 EOF。
+            let mut source = LocalFileRetryReader::new(file).map_err(|e| e.to_string())?;
+
             // 动态分发：普通文件 vs QMC 解密包装
             if is_qmc {
                 // 读取文件末尾 1024 字节提取 ekey
-                let file_size = file.seek(SeekFrom::End(0)).map_err(|e| e.to_string())?;
+                let file_size = source.seek(SeekFrom::End(0)).map_err(|e| e.to_string())?;
                 let tail_size = (file_size.min(1024)) as usize;
-                file.seek(SeekFrom::End(-(tail_size as i64)))
+                source
+                    .seek(SeekFrom::End(-(tail_size as i64)))
                     .map_err(|e| e.to_string())?;
                 let mut tail = vec![0u8; tail_size];
-                file.read_exact(&mut tail).ok();
-                file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+                source.read_exact(&mut tail).ok();
+                source.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
 
                 let crypto = if let Some(ekey) = extract_ekey_from_footer(&tail) {
                     QmcCrypto::from_ekey(&ekey).unwrap_or_else(|_| QmcCrypto::qmc1())
                 } else {
                     QmcCrypto::qmc1()
                 };
-                let reader = QmcDecryptReader::new(file, crypto);
+                let reader = QmcDecryptReader::new(source, crypto);
                 MediaSourceStream::new(Box::new(reader), Default::default())
             } else {
-                MediaSourceStream::new(Box::new(file), Default::default())
+                MediaSourceStream::new(Box::new(source), Default::default())
             }
         };
 
