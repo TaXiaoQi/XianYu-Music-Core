@@ -451,7 +451,7 @@ const SONG_SELECT_COLUMNS: &str = "id, path, title, artist, artist_names, effect
 
 fn load_cached_songs(conn: &Connection) -> Result<Vec<LibrarySong>, String> {
     let sql = format!(
-        "SELECT {} FROM songs WHERE COALESCE(scan_excluded, 0) = 0",
+        "SELECT {} FROM songs WHERE COALESCE(scan_excluded, 0) = 0 AND COALESCE(excluded_by_user, 0) = 0",
         SONG_SELECT_COLUMNS
     );
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
@@ -543,7 +543,7 @@ fn search_cached_songs(
     };
 
     let sql = format!(
-        "SELECT {} FROM songs WHERE COALESCE(scan_excluded, 0) = 0",
+        "SELECT {} FROM songs WHERE COALESCE(scan_excluded, 0) = 0 AND COALESCE(excluded_by_user, 0) = 0",
         SONG_SELECT_COLUMNS
     );
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
@@ -586,7 +586,7 @@ pub fn get_library_folders(conn: &Connection) -> Result<Vec<LibraryFolder>, Stri
     let paths = dedupe_library_roots(paths);
 
     let mut song_stmt = conn
-        .prepare("SELECT path FROM songs WHERE COALESCE(scan_excluded, 0) = 0")
+        .prepare("SELECT path FROM songs WHERE COALESCE(scan_excluded, 0) = 0 AND COALESCE(excluded_by_user, 0) = 0")
         .map_err(|e| e.to_string())?;
     let song_paths: Vec<String> = song_stmt
         .query_map([], |row| row.get(0))
@@ -696,6 +696,51 @@ pub fn get_library_songs_cached(conn: &Connection) -> Result<Vec<LibrarySong>, S
     load_cached_songs(conn)
 }
 
+/// 用户手动「从曲库移除」（记录级操作：文件、收藏、歌单条目都不动）：
+/// `exclude_paths` 把 excluded_by_user 置 1 从曲库隐去，`include_paths`
+/// 恢复为 0。与 scan_excluded（时长/体积门槛）分列存放——扫描不会按门槛
+/// 重算这一列，`apply_insert_batch` 的 ON CONFLICT 也不写它，因此隐藏状态
+/// 跨重扫持久；想恢复时走同一函数即可。
+pub fn set_songs_user_excluded(
+    conn: &Connection,
+    include_paths: &[String],
+    exclude_paths: &[String],
+) -> Result<usize, String> {
+    if include_paths.is_empty() && exclude_paths.is_empty() {
+        return Ok(0);
+    }
+    let mut stmt = conn
+        .prepare("UPDATE songs SET excluded_by_user = ?1 WHERE path = ?2")
+        .map_err(|e| e.to_string())?;
+    let mut affected = 0usize;
+    for path in exclude_paths {
+        affected += stmt
+            .execute(rusqlite::params![1i64, path])
+            .map_err(|e| format!("hide failed for '{}': {}", path, e))?;
+    }
+    for path in include_paths {
+        affected += stmt
+            .execute(rusqlite::params![0i64, path])
+            .map_err(|e| format!("restore failed for '{}': {}", path, e))?;
+    }
+    Ok(affected)
+}
+
+/// 已被用户移出曲库的歌曲（文件仍在磁盘上），供「已隐藏的歌曲」恢复。
+pub fn list_user_excluded_songs(conn: &Connection) -> Result<Vec<LibrarySong>, String> {
+    let sql = format!(
+        "SELECT {} FROM songs WHERE COALESCE(excluded_by_user, 0) = 1",
+        SONG_SELECT_COLUMNS
+    );
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], parse_song_from_row)
+        .map_err(|e| e.to_string())?;
+    let mut songs: Vec<LibrarySong> = rows.filter_map(|row| row.ok()).collect();
+    songs.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(songs)
+}
+
 pub fn get_library_songs_by_paths(
     conn: &Connection,
     paths: Vec<String>,
@@ -726,6 +771,7 @@ pub fn get_library_artist_catalog(conn: &Connection) -> Result<Vec<ArtistCatalog
                         JOIN songs ON songs.id = nested_song_artists.song_id
                         WHERE nested_song_artists.artist_id = artists.id
                           AND COALESCE(songs.scan_excluded, 0) = 0
+                        AND COALESCE(songs.excluded_by_user, 0) = 0
                         ORDER BY songs.added_at DESC, songs.id ASC
                         LIMIT 1
                     ), ''),
@@ -734,6 +780,7 @@ pub fn get_library_artist_catalog(conn: &Connection) -> Result<Vec<ArtistCatalog
              JOIN song_artists ON song_artists.artist_id = artists.id
              JOIN songs ON songs.id = song_artists.song_id
              WHERE COALESCE(songs.scan_excluded, 0) = 0
+             AND COALESCE(songs.excluded_by_user, 0) = 0
              GROUP BY artists.id, artists.name
              ORDER BY artists.name COLLATE NOCASE ASC",
         )
@@ -771,12 +818,13 @@ pub fn get_library_album_catalog(conn: &Connection) -> Result<Vec<AlbumCatalogIt
                         AND COALESCE(NULLIF(TRIM(nested.album_artist), ''), NULLIF(TRIM(nested.artist), ''), 'Unknown')
                             = COALESCE(NULLIF(TRIM(songs.album_artist), ''), NULLIF(TRIM(songs.artist), ''), 'Unknown')
                         AND COALESCE(nested.scan_excluded, 0) = 0
+                        AND COALESCE(nested.excluded_by_user, 0) = 0
                     )
                     ORDER BY nested.added_at DESC, nested.id ASC
                     LIMIT 1
                 ), '') AS first_song_path
              FROM songs
-             WHERE COALESCE(scan_excluded, 0) = 0
+             WHERE COALESCE(scan_excluded, 0) = 0 AND COALESCE(excluded_by_user, 0) = 0
              GROUP BY
                 COALESCE(NULLIF(TRIM(album_key), ''), ''),
                 COALESCE(NULLIF(TRIM(album), ''), 'Unknown'),
@@ -826,6 +874,7 @@ pub fn get_library_song_paths_by_artist(
              JOIN artists ON artists.id = song_artists.artist_id
              WHERE artists.name = ?1 COLLATE NOCASE
                AND COALESCE(songs.scan_excluded, 0) = 0
+                        AND COALESCE(songs.excluded_by_user, 0) = 0
              GROUP BY songs.id, songs.path
              ORDER BY COALESCE(NULLIF(TRIM(songs.title), ''), songs.path) COLLATE NOCASE ASC",
         )
@@ -877,7 +926,8 @@ pub fn get_library_song_paths_for_all_view(
     let mut sql = String::from(
         "SELECT songs.path
          FROM songs
-         WHERE COALESCE(songs.scan_excluded, 0) = 0",
+         WHERE COALESCE(songs.scan_excluded, 0) = 0
+             AND COALESCE(songs.excluded_by_user, 0) = 0",
     );
     let mut params: Vec<String> = Vec::new();
 
@@ -1011,7 +1061,7 @@ pub fn get_library_song_paths_for_folder_view(
         .prepare(
             "SELECT path, title, artist, artist_names, effective_artist_names, album, album_artist, added_at, track_number, disc_number
              FROM songs
-             WHERE COALESCE(scan_excluded, 0) = 0
+             WHERE COALESCE(scan_excluded, 0) = 0 AND COALESCE(excluded_by_user, 0) = 0
                AND (path = ?1
                 OR substr(path, 1, length(?2)) = ?2
                 OR substr(path, 1, length(?3)) = ?3)",
@@ -1190,7 +1240,7 @@ pub fn get_library_hierarchy(conn: &Connection) -> Result<Vec<FolderNode>, Strin
     let has_saf_root = roots.iter().any(|r| r.starts_with("content://"));
     let all_song_paths: Vec<String> = if has_saf_root {
         let mut s = conn
-            .prepare("SELECT path FROM songs WHERE COALESCE(scan_excluded, 0) = 0")
+            .prepare("SELECT path FROM songs WHERE COALESCE(scan_excluded, 0) = 0 AND COALESCE(excluded_by_user, 0) = 0")
             .map_err(|e| e.to_string())?;
         let rows = s
             .query_map([], |row| row.get::<_, String>(0))

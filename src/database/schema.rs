@@ -53,7 +53,8 @@ pub fn ensure_base_schema(conn: &Connection) -> Result<(), String> {
             cue_start_offset INTEGER, 
             cue_end_offset INTEGER, 
             comment TEXT,
-            scan_excluded INTEGER NOT NULL DEFAULT 0
+            scan_excluded INTEGER NOT NULL DEFAULT 0,
+            excluded_by_user INTEGER NOT NULL DEFAULT 0
         )",
         [],
     )

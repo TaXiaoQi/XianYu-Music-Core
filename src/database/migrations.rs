@@ -174,6 +174,16 @@ fn migrate_song_columns(conn: &Connection) -> Result<(), String> {
         )
         .ok();
     }
+    // 用户手动「从曲库移除」：与 scan_excluded 分开存放，扫描不会按门槛重算它，
+    // 也不会被重扫覆盖（apply_insert_batch 的 ON CONFLICT 不写该列），
+    // 保证隐藏状态持久、可在「已隐藏的歌曲」里恢复。
+    if !columns.iter().any(|column| column == "excluded_by_user") {
+        conn.execute(
+            "ALTER TABLE songs ADD COLUMN excluded_by_user INTEGER NOT NULL DEFAULT 0",
+            [],
+        )
+        .ok();
+    }
 
     Ok(())
 }

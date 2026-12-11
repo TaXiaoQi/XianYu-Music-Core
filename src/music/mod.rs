@@ -21,6 +21,7 @@ pub mod playlist_sync_ops; // v2 歌单同步 ops 应用单点实现
 pub mod sync_song_hash; // 歌单同步 song_hash 回退式比较键单点实现
 pub mod quality; // 音质梯子/别名/降级映射单点实现
 pub mod recommend; // 每日推荐算法 DSL 模型与纯函数执行单点实现
+pub mod removal; // 曲库移除三档语义/移除计划/回收站（三端共用，平台差异留端侧）
 pub mod scanner; // 实现
 pub mod tags; // 实现
 pub mod types; // 实现
