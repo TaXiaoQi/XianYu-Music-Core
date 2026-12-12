@@ -100,6 +100,19 @@ pub enum ScanStrategy {
     None,
 }
 
+/// 导出 / 批量移动到系统公共目录的能力 —— 决定是否显示「导出到系统」入口。
+///
+/// 只有鸿蒙有公共目录写权限（经系统选择器授权后由文件管理器落盘）；桌面端
+/// 本来就在真实路径上，不需要「导出」概念；Android/iOS 只能出库或保留副本。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportStrategy {
+    /// 不提供导出入口
+    None,
+    /// 经系统文件选择器导出到用户选择的公共目录
+    SystemPickerExport,
+}
+
 /// 删除能力 —— 决定「移除」三档里哪些可用。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -135,6 +148,8 @@ pub struct LibraryPlatformCaps {
     pub needs_system_delete_confirm: bool,
     /// 三档动作里实际可用的最高档
     pub removal_support: RemovalSupport,
+    /// 导出到系统公共目录的方式
+    pub export_strategy: ExportStrategy,
     /// 该平台支持的排序键（wire 名，与核心排序枚举一致）
     pub sort_modes: Vec<String>,
     /// 曲库是否只来自同步（腕上端）
@@ -175,6 +190,7 @@ pub fn caps_for(platform: HostPlatform) -> LibraryPlatformCaps {
         HostPlatform::Android => LibraryPlatformCaps {
             platform,
             folder_access: FolderAccessMode::SafTree,
+            export_strategy: ExportStrategy::None,
             persistent_grant: true,
             can_enumerate_tree: true,
             scan_strategy: ScanStrategy::EnumerateTreeDocs,
@@ -191,6 +207,7 @@ pub fn caps_for(platform: HostPlatform) -> LibraryPlatformCaps {
         HostPlatform::Ios => LibraryPlatformCaps {
             platform,
             folder_access: FolderAccessMode::SecurityScopeBookmark,
+            export_strategy: ExportStrategy::None,
             persistent_grant: true,
             can_enumerate_tree: true,
             scan_strategy: ScanStrategy::RecursiveWalk,
@@ -206,6 +223,7 @@ pub fn caps_for(platform: HostPlatform) -> LibraryPlatformCaps {
         HostPlatform::HarmonyOs => LibraryPlatformCaps {
             platform,
             folder_access: FolderAccessMode::SandboxCopy,
+            export_strategy: ExportStrategy::SystemPickerExport,
             persistent_grant: false,
             can_enumerate_tree: true,
             scan_strategy: ScanStrategy::MaterializeThenWalk,
@@ -221,6 +239,7 @@ pub fn caps_for(platform: HostPlatform) -> LibraryPlatformCaps {
         HostPlatform::Windows | HostPlatform::Linux | HostPlatform::MacOs => LibraryPlatformCaps {
             platform,
             folder_access: FolderAccessMode::DirectPath,
+            export_strategy: ExportStrategy::None,
             persistent_grant: true,
             can_enumerate_tree: true,
             scan_strategy: ScanStrategy::RecursiveWalk,
@@ -236,6 +255,7 @@ pub fn caps_for(platform: HostPlatform) -> LibraryPlatformCaps {
         HostPlatform::WatchAndroid | HostPlatform::WatchHarmonyOs => LibraryPlatformCaps {
             platform,
             folder_access: FolderAccessMode::None,
+            export_strategy: ExportStrategy::None,
             persistent_grant: false,
             can_enumerate_tree: false,
             scan_strategy: ScanStrategy::None,
@@ -250,6 +270,7 @@ pub fn caps_for(platform: HostPlatform) -> LibraryPlatformCaps {
         HostPlatform::Unknown => LibraryPlatformCaps {
             platform,
             folder_access: FolderAccessMode::None,
+            export_strategy: ExportStrategy::None,
             persistent_grant: false,
             can_enumerate_tree: false,
             scan_strategy: ScanStrategy::None,
@@ -277,6 +298,28 @@ pub fn shows_add_folder_entry(caps: &LibraryPlatformCaps) -> bool {
 /// Android 11+ 还需要端侧再插一道系统确认，但档位本身可用。
 pub fn shows_delete_file_entry(caps: &LibraryPlatformCaps) -> bool {
     caps.can_delete_original && caps.removal_support != RemovalSupport::RecordOnly
+}
+
+/// 曲库文件是否要先进入「应用可见范围」（沙盒复制 / 书签授权）。
+/// 这类平台的「添加文件夹」本质是导入授权目录，空态文案与直读路径不同。
+pub fn uses_sandbox_library(caps: &LibraryPlatformCaps) -> bool {
+    matches!(
+        caps.folder_access,
+        FolderAccessMode::SandboxCopy | FolderAccessMode::SecurityScopeBookmark
+    )
+}
+
+/// 是否支持直接枚举系统目录做扫描（SAF tree / 真实路径），无需复制进沙盒。
+pub fn supports_direct_scan(caps: &LibraryPlatformCaps) -> bool {
+    matches!(
+        caps.folder_access,
+        FolderAccessMode::SafTree | FolderAccessMode::DirectPath
+    )
+}
+
+/// 是否提供「导出到系统公共目录」入口（当前仅鸿蒙）。
+pub fn supports_public_dir_export(caps: &LibraryPlatformCaps) -> bool {
+    caps.export_strategy != ExportStrategy::None
 }
 
 #[cfg(test)]
@@ -378,5 +421,34 @@ mod tests {
         assert_eq!(caps.platform, HostPlatform::Unknown);
         assert!(!shows_add_folder_entry(&caps));
         assert!(!shows_delete_file_entry(&caps));
+    }
+
+    #[test]
+    fn scan_and_sandbox_predicates_match_platform_models() {
+        // Android：直接枚举 SAF 树，不需要沙盒导入
+        let android = caps_for(HostPlatform::Android);
+        assert!(supports_direct_scan(&android));
+        assert!(!uses_sandbox_library(&android));
+        assert!(!supports_public_dir_export(&android));
+
+        // iOS：书签授权后可直接递归（不复制），但属于「需授权进入可见范围」模型
+        let ios = caps_for(HostPlatform::Ios);
+        assert!(!supports_direct_scan(&ios));
+        assert!(uses_sandbox_library(&ios));
+        assert!(!supports_public_dir_export(&ios));
+
+        // 鸿蒙：必须物化副本，且提供导出到公共目录
+        let harmony = caps_for(HostPlatform::HarmonyOs);
+        assert!(!supports_direct_scan(&harmony));
+        assert!(uses_sandbox_library(&harmony));
+        assert!(supports_public_dir_export(&harmony));
+
+        // 桌面三端：直读路径，无沙盒概念
+        for platform in [HostPlatform::Windows, HostPlatform::Linux, HostPlatform::MacOs] {
+            let caps = caps_for(platform);
+            assert!(supports_direct_scan(&caps));
+            assert!(!uses_sandbox_library(&caps));
+            assert!(!supports_public_dir_export(&caps));
+        }
     }
 }
