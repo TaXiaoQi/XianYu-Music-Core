@@ -251,21 +251,23 @@ pub fn caps_for(platform: HostPlatform) -> LibraryPlatformCaps {
             sort_modes,
             library_sync_only: false,
         },
-        // 腕上端：曲库由手机同步，不做文件系统操作
+        // 腕上端：本地存储可直读扫描（Wear OS / 鸿蒙手表都有应用可读目录），
+        // 但删除只做出库——手表上没有回收站与二次确认的空间，误删不可恢复，
+        // 且桌面/手机的曲库同步链路会把手表的记录覆盖回来。
         HostPlatform::WatchAndroid | HostPlatform::WatchHarmonyOs => LibraryPlatformCaps {
             platform,
-            folder_access: FolderAccessMode::None,
+            folder_access: FolderAccessMode::DirectPath,
             export_strategy: ExportStrategy::None,
-            persistent_grant: false,
-            can_enumerate_tree: false,
-            scan_strategy: ScanStrategy::None,
+            persistent_grant: true,
+            can_enumerate_tree: true,
+            scan_strategy: ScanStrategy::RecursiveWalk,
             has_media_store_index: false,
             can_delete_original: false,
             needs_platform_delete_channel: false,
             needs_system_delete_confirm: false,
             removal_support: RemovalSupport::RecordOnly,
             sort_modes,
-            library_sync_only: true,
+            library_sync_only: false,
         },
         HostPlatform::Unknown => LibraryPlatformCaps {
             platform,
@@ -385,13 +387,18 @@ mod tests {
     }
 
     #[test]
-    fn watch_has_no_file_entry_and_sync_only_library() {
+    fn watch_scans_local_files_but_never_deletes_originals() {
         for platform in [HostPlatform::WatchAndroid, HostPlatform::WatchHarmonyOs] {
             let caps = caps_for(platform);
-            assert_eq!(caps.folder_access, FolderAccessMode::None);
-            assert_eq!(caps.scan_strategy, ScanStrategy::None);
-            assert!(caps.library_sync_only);
-            assert!(!shows_add_folder_entry(&caps));
+            // 腕上端有本地目录能力（与 local_library_view 的添加/扫描入口一致）
+            assert_eq!(caps.folder_access, FolderAccessMode::DirectPath);
+            assert_eq!(caps.scan_strategy, ScanStrategy::RecursiveWalk);
+            assert!(shows_add_folder_entry(&caps));
+            assert!(supports_direct_scan(&caps));
+            assert!(!uses_sandbox_library(&caps));
+            // 手表空间小、无回收站 UI：只出库，不提供删除原始文件档
+            assert!(!caps.can_delete_original);
+            assert_eq!(caps.removal_support, RemovalSupport::RecordOnly);
             assert!(!shows_delete_file_entry(&caps));
             assert!(caps.sort_modes.iter().all(|m| WATCH_SORT_MODES.contains(&m.as_str())));
         }
