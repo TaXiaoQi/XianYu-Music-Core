@@ -206,6 +206,30 @@ pub fn merge_artist_scores(
     merged
 }
 
+/// 歌曲级合并：播放计数与点赞计数按 (name, singer) 聚合（点赞乘
+/// [`LIKE_WEIGHT`]），按分数降序截断到 [`TOP_LIMIT`]（Server recommend 用）。
+pub fn merge_song_scores(
+    play_rows: &[(String, String, i64)],
+    like_rows: &[(String, String, i64)],
+) -> Vec<(String, String, i64)> {
+    let mut scores: std::collections::HashMap<(String, String), i64> =
+        std::collections::HashMap::new();
+    for (n, s, c) in play_rows {
+        *scores.entry((n.clone(), s.clone())).or_insert(0) += *c;
+    }
+    for (n, s, c) in like_rows {
+        if n.is_empty() {
+            continue;
+        }
+        *scores.entry((n.clone(), s.clone())).or_insert(0) += c * LIKE_WEIGHT;
+    }
+    let mut merged: Vec<(String, String, i64)> =
+        scores.into_iter().map(|((n, s), c)| (n, s, c)).collect();
+    merged.sort_by(|a, b| b.2.cmp(&a.2));
+    merged.truncate(TOP_LIMIT);
+    merged
+}
+
 /// 按播放总量选择三类权重 (artist, song, fresh)（对齐 Server 分段）。
 pub fn select_weights(total_plays: i64) -> (f64, f64, f64) {
     if total_plays >= 40 {
@@ -652,6 +676,27 @@ mod tests {
         let got = merge_artist_scores(&play, &[]);
         assert_eq!(got.len(), TOP_LIMIT);
         assert_eq!(got[0].1, 19);
+    }
+
+    #[test]
+    fn merge_song_scores_weight_sort_and_truncate() {
+        let play = vec![
+            ("晴天".to_string(), "周杰伦".to_string(), 3i64),
+            ("七里香".to_string(), "周杰伦".to_string(), 2),
+        ];
+        let like = vec![("七里香".to_string(), "周杰伦".to_string(), 4i64)];
+        // 晴天=3，七里香=2+4*5=22
+        let got = merge_song_scores(&play, &like);
+        assert_eq!(
+            got,
+            vec![
+                ("七里香".to_string(), "周杰伦".to_string(), 22),
+                ("晴天".to_string(), "周杰伦".to_string(), 3)
+            ]
+        );
+        let many: Vec<(String, String, i64)> =
+            (0..20).map(|i| (format!("s{i:02}"), "x".to_string(), i)).collect();
+        assert_eq!(merge_song_scores(&many, &[]).len(), TOP_LIMIT);
     }
 
     #[test]

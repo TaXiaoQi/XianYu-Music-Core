@@ -8,6 +8,7 @@
 //! FFI 桥接层（api/ + frb_generated.rs）留在各端薄壳 crate 中。
 
 pub mod leaderboard;
+pub mod link_protocol; // XYW1 蓝牙帧协议（v2）编解码单点实现
 pub mod audio_convert;
 pub mod cloud;
 pub mod custom_fonts;

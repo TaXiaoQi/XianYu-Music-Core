@@ -5,6 +5,10 @@
 //! LX 直链解析由 Dart 编排层直接驱动插件引擎（对齐桌面端架构）。
 
 pub mod error_patterns;
+pub mod failure_ledger;
+pub mod format_rules;
+pub mod resolve_plan;
+pub mod sync_fingerprint;
 
 use crate::security::path_validator;
 use image::{GenericImageView, ImageEncoder};
