@@ -248,8 +248,7 @@ fn build_creds_ledger_fixture() -> Value {
             "旧格式并集合并：Desktop 合并后做同昵称去重；Mobile 只做 accountId upsert 不去重（Core 采用 Desktop 超集，Mobile 待对齐）",
             "__ts__ 合法性：Desktop 要求 number>0（parseSyncTs）；Mobile 仅判 int 类型（0/负数也视作 v2）——Core 采用 Desktop 超集语义",
             "needs_upload：端上是 setTimeout 防抖 + changeAt!=syncedAt 判定；Core 收敛为纯时钟判定（now ≥ changeAt+3s 且未对齐）",
-            "v2 应用后时钟对齐：Desktop 双钟直接置 cloudTs；Mobile 落盘后调 alignSynced——最终状态一致",
-            "Watch（腕上端）仍为 v1 并集合并消费方：export/import 无 __ts__ 双钟与 LWW，凭据以 accountId upsert 覆盖；待对齐 v2（消费 creds_ledger fixture 锁 schema/常量）"
+            "v2 应用后时钟对齐：Desktop 双钟直接置 cloudTs；Mobile 落盘后调 alignSynced——最终状态一致"
         ],
     })
 }
