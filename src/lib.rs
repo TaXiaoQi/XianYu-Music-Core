@@ -26,6 +26,7 @@ pub mod rebind_match;
 pub mod remote;
 pub mod s2t; // 简体→繁体转换算法（字表作参数）单点实现
 pub mod security;
+pub mod settings_store;
 pub mod settings_sync;
 pub mod statistics;
 pub mod toolbox;
