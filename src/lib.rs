@@ -7,6 +7,7 @@
 //! 各客户端仓库以 git submodule 引用本仓库（如 `rust/core`），
 //! FFI 桥接层（api/ + frb_generated.rs）留在各端薄壳 crate 中。
 
+pub mod leaderboard;
 pub mod audio_convert;
 pub mod cloud;
 pub mod custom_fonts;
