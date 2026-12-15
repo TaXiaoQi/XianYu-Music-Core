@@ -9,6 +9,7 @@ pub mod failure_ledger;
 pub mod format_rules;
 pub mod resolve_plan;
 pub mod sync_fingerprint;
+pub mod update_guard;
 
 use crate::security::path_validator;
 use image::{GenericImageView, ImageEncoder};

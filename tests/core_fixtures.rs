@@ -19,6 +19,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use xianyu_core::cloud::scoped_query::{filter_cached_audio, is_cloud_audio_name, ScopedCloudFile};
 use xianyu_core::link_protocol::{
     encode_frame, encode_frames, FrameDecoder, MSG_TYPE_HELLO, MSG_TYPE_LYRIC, MSG_TYPE_STATE,
     K_MSG_CHUNK,
@@ -524,8 +525,127 @@ fn build_sync_fingerprint_fixture() -> Value {
     })
 }
 
-fn write_if_requested(path: &Path, value: &Value) {    if std::env::var(REGENERATE_ENV).as_deref() == Ok("1") {
-        if let Some(dir) = path.parent() {
+// ===================== 网盘音频过滤（filterCachedAudio）fixture =====================
+
+/// 端上 CloudFile.isAudio 判定向量（含边界：多扩展名/隐藏文件/结尾点/无扩展名/
+/// 大小写/中文文件名，及与 AUDIO_EXTENSIONS_UNION 的 webm 差异点）。
+const IS_AUDIO_NAME_CASES: [(&str, bool); 13] = [
+    ("Song One.mp3", true),
+    ("TRACK.MP3", true),
+    ("a.b.mp3", true),
+    (".mp3", true),
+    ("华语歌曲.flac", true),
+    ("clip.webm", false),
+    ("name.", false),
+    ("noext", false),
+    ("note.txt", false),
+    ("", false),
+    ("song dir", false),
+    ("name.mp4", false),
+    ("clip.WEBM", false),
+];
+
+fn build_scoped_query_fixture() -> Value {
+    let is_audio_vectors: Vec<Value> = IS_AUDIO_NAME_CASES
+        .iter()
+        .map(|(name, expected)| json!({ "name": name, "expected": expected }))
+        .collect();
+
+    // filterCachedAudio 向量：期望值现场由 Core 算出。
+    let files_json = json!([
+        { "id": "a", "name": "Song One.mp3", "isDir": false },
+        { "id": "b", "name": "song two.FLAC", "isDir": false },
+        { "id": "c", "name": "song dir", "isDir": true },
+        { "id": "d", "name": "note.txt", "isDir": false },
+        { "id": "e", "name": "unrelated.mp3", "isDir": false },
+        { "id": "h", "name": "华语歌曲.flac", "isDir": false },
+        { "id": "m", "name": "a.b.mp3", "isDir": false }
+    ]);
+    let files: Vec<ScopedCloudFile> = files_json
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            ScopedCloudFile::new(
+                f["id"].as_str().unwrap(),
+                f["name"].as_str().unwrap(),
+                f["isDir"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    let keywords = ["", "   ", "SONG", "song", "华语", "a.b", "one.MP3"];
+    let filter_vectors: Vec<Value> = keywords
+        .iter()
+        .map(|kw| {
+            json!({
+                "keyword": kw,
+                "expected_ids": filter_cached_audio(&files, kw)
+                    .iter()
+                    .map(|f| f.id.clone())
+                    .collect::<Vec<String>>(),
+            })
+        })
+        .collect();
+    json!({
+        "source": "XianYu-Music-Core src/cloud/scoped_query.rs（对齐桌面 cloudScopedQuery.ts filterCachedAudio / 移动端 cloud_scoped_query.dart filterCachedAudio）",
+        "regenerate": "cd XianYu-Music-Core; $env:UPDATE_FIXTURES='1'; cargo test --test core_fixtures；随后复制到桌面 fixtures/core/ 与移动端 test/fixtures/core/",
+        "audio_extensions": xianyu_core::cloud::scoped_query::CLOUD_AUDIO_EXTENSIONS,
+        "files": files_json,
+        "is_audio_name_vectors": is_audio_vectors,
+        "filter_vectors": filter_vectors,
+        "known_divergence": "端上网盘清单（19 项）不含 AUDIO_EXTENSIONS_UNION 中的 webm/mp4；clip.webm 两端均判非音频，以此为锁定点",
+    })
+}
+
+// ===================== 插件加密歌词前置判定 fixture =====================
+
+fn hex_blob(n: usize) -> String {
+    "0123456789abcdef".chars().cycle().take(n).collect()
+}
+
+fn build_lyric_encrypted_fixture() -> Value {
+    let boundary_5pct = format!("{}zzzzz", "a".repeat(95)); // 100 长度、5 非 hex：恰在边界，判真
+    let over_5pct = format!("{}zzzzzz", "a".repeat(94)); // 6 非 hex：判假
+    let timestamp_mixed = format!("{}\n[00:01.00]x", hex_blob(60));
+    let spaced_hex = "0123456789abcdef\n0123456789abcdef\n0123456789abcdef\n0123456789";
+    let plain_json = r#"{"lines":[{"time":"00:01.000","text":"hello world"},{"time":"00:02.000","text":"second line here"}]}"#;
+    let plain_qrc = "[00:10.000]<00:10.000>你好[00:12.000]<00:12.400>世界";
+    let cases: [(&str, &str); 10] = [
+        ("empty", ""),
+        ("short_hex_10", "abcdef0123"),
+        ("hex_47_chars", &"A".repeat(47)),
+        ("hex_96_chars", &hex_blob(96)),
+        ("hex_60_chars", &hex_blob(60)),
+        ("boundary_5pct_nonhex", &boundary_5pct),
+        ("over_5pct_nonhex", &over_5pct),
+        ("hex_with_timestamp_line", &timestamp_mixed),
+        ("spaced_hex_lines", spaced_hex),
+        ("plain_json_lyrics", plain_json),
+    ];
+    let mut vectors: Vec<Value> = cases
+        .iter()
+        .map(|(name, input)| {
+            json!({
+                "name": name,
+                "input": input,
+                "expected": xianyu_core::music::lyrics::lyric_looks_encrypted(input),
+            })
+        })
+        .collect();
+    vectors.push(json!({
+        "name": "plain_qrc_word_timed",
+        "input": plain_qrc,
+        "expected": xianyu_core::music::lyrics::lyric_looks_encrypted(plain_qrc),
+    }));
+    json!({
+        "source": "XianYu-Music-Core src/music/lyrics/lyric_encrypted.rs（对齐桌面 pluginLyricsBuilder.ts / 移动端 lyrics_repository.dart 的 pluginLyricLooksEncrypted）",
+        "regenerate": "cd XianYu-Music-Core; $env:UPDATE_FIXTURES='1'; cargo test --test core_fixtures；随后复制到桌面 fixtures/core/ 与移动端 test/fixtures/core/",
+        "vectors": vectors,
+        "usage": "判定应在解密（lyric_formats::decrypt_qrc_hex / decrypt_plugin_lyric）之前调用",
+    })
+}
+
+fn write_if_requested(path: &Path, value: &Value) {    if std::env::var(REGENERATE_ENV).as_deref() == Ok("1") {        if let Some(dir) = path.parent() {
             fs::create_dir_all(dir).expect("create fixtures dir");
         }
         fs::write(path, serde_json::to_string_pretty(value).unwrap() + "\n")
@@ -618,4 +738,60 @@ fn failure_ledger_fixture_matches_core() {
         built,
         "failure_ledger_policy.json 与 Core 实现漂移"
     );
+}
+
+#[test]
+fn scoped_query_fixture_matches_core() {
+    let built = build_scoped_query_fixture();
+    let path = fixtures_dir().join("scoped_query_vectors.json");
+    write_if_requested(&path, &built);
+    // 现场重算双保险：向量期望与 Core 当前实现一致。
+    for v in built["is_audio_name_vectors"].as_array().unwrap() {
+        assert_eq!(
+            is_cloud_audio_name(v["name"].as_str().unwrap()),
+            v["expected"].as_bool().unwrap(),
+            "is_audio 向量 {} 漂移",
+            v["name"].as_str().unwrap()
+        );
+    }
+    let files: Vec<ScopedCloudFile> = vec![
+        ScopedCloudFile::new("a", "Song One.mp3", false),
+        ScopedCloudFile::new("b", "song two.FLAC", false),
+        ScopedCloudFile::new("c", "song dir", true),
+        ScopedCloudFile::new("d", "note.txt", false),
+        ScopedCloudFile::new("e", "unrelated.mp3", false),
+        ScopedCloudFile::new("h", "华语歌曲.flac", false),
+        ScopedCloudFile::new("m", "a.b.mp3", false),
+    ];
+    for v in built["filter_vectors"].as_array().unwrap() {
+        let kw = v["keyword"].as_str().unwrap();
+        let got: Vec<String> = filter_cached_audio(&files, kw)
+            .iter()
+            .map(|f| f.id.clone())
+            .collect();
+        let want: Vec<String> = v["expected_ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(got, want, "filter 向量 keyword={:?} 漂移", kw);
+    }
+    assert_eq!(load_fixture(&path), built, "scoped_query_vectors.json 与 Core 实现漂移");
+}
+
+#[test]
+fn lyric_encrypted_fixture_matches_core() {
+    let built = build_lyric_encrypted_fixture();
+    let path = fixtures_dir().join("lyric_encrypted_vectors.json");
+    write_if_requested(&path, &built);
+    for v in built["vectors"].as_array().unwrap() {
+        assert_eq!(
+            xianyu_core::music::lyrics::lyric_looks_encrypted(v["input"].as_str().unwrap()),
+            v["expected"].as_bool().unwrap(),
+            "lyric_encrypted 向量 {} 漂移",
+            v["name"].as_str().unwrap()
+        );
+    }
+    assert_eq!(load_fixture(&path), built, "lyric_encrypted_vectors.json 与 Core 实现漂移");
 }

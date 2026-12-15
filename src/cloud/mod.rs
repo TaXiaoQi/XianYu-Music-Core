@@ -20,6 +20,7 @@ pub mod pan123;
 pub mod parser;
 pub mod pikpak;
 pub mod quark_uc;
+pub mod scoped_query; // 网盘缓存/范围搜索本地关键词过滤单点（对齐两端 filterCachedAudio）
 pub mod thunder;
 pub mod types;
 pub mod weiyun;

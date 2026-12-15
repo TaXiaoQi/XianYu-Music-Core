@@ -18,6 +18,7 @@ pub mod lyrics; // 实现
 pub mod palette;
 pub mod playlist_fetcher;
 pub mod playlist_link; // 歌单分享链接规范化单点实现
+pub mod playlist_sort; // 歌单歌曲排序档位单点实现（Mobile _PlaylistSort / Desktop PlaylistSortMode 收敛）
 pub mod playlist_sync_ops; // v2 歌单同步 ops 应用单点实现
 pub mod sync_song_hash; // 歌单同步 song_hash 回退式比较键单点实现
 pub mod quality; // 音质梯子/别名/降级映射单点实现
