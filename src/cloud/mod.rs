@@ -12,6 +12,7 @@ pub mod auth_crypto;
 pub mod baidu;
 pub mod cloud_filename;
 pub mod cloud_meta;
+pub mod creds_ledger; // 网盘凭据账本单点（Desktop cloudCredentialsStore / Mobile cloud_credentials_store 收敛）
 pub mod ecloud189;
 pub mod http;
 pub mod lanzou;
