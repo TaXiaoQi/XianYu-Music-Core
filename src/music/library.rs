@@ -1495,7 +1495,8 @@ mod tests {
                 source_type TEXT, 
                 remote_source_id TEXT, 
                 comment TEXT,
-                scan_excluded INTEGER NOT NULL DEFAULT 0
+                scan_excluded INTEGER NOT NULL DEFAULT 0,
+                excluded_by_user INTEGER NOT NULL DEFAULT 0
             )",
             [],
         )
