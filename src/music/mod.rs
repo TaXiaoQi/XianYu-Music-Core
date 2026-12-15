@@ -26,6 +26,8 @@ pub mod recommend; // 每日推荐算法 DSL 模型与纯函数执行单点实�
 pub mod removal; // 曲库移除三档语义/移除计划/回收站（三端共用，平台差异留端侧）
 pub mod scanner; // 实现
 pub mod tags; // 实现
+pub mod mv_id; // 歌曲信息 MV 标识键序表/判定单点实现（Mobile _kMvIdKeys / Desktop MV_ID_KEYS 收敛）
 pub mod types; // 实现
 pub mod url_resolver;
+pub mod local_first; // 播放本地优先决策单点（Mobile player_provider 本地优先总闸 / Desktop prepareOnlinePlayback 收敛）
 pub mod utils; // 实现

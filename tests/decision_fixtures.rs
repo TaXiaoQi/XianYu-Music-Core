@@ -16,12 +16,14 @@ use serde_json::{json, Value};
 use std::cmp::Ordering;
 use std::fs;
 use std::path::{Path, PathBuf};
+use xianyu_core::music::mv_id::{extract_mv_id, has_mv_identity_hint, MV_ID_KEYS};
 use xianyu_core::music::playlist_sort::{
     file_base_name, sort_indices, PlaylistSort, SortSong,
 };
 use xianyu_core::plugins::update_guard::{
     namesake_match, should_replace, PluginFormat, PluginGuardMeta, ReplaceAction,
 };
+use xianyu_core::sync::trigger_policy::{sections_for_change, DirtySection, DIRTY_DEBOUNCE_SECS};
 
 const REGENERATE_ENV: &str = "UPDATE_FIXTURES";
 
@@ -283,6 +285,122 @@ fn build_plugin_update_guard_fixture() -> Value {
     })
 }
 
+// ===================== MV 标识 fixture =====================
+
+fn build_mv_id_fixture() -> Value {
+    let keys: Vec<&str> = MV_ID_KEYS.to_vec();
+
+    // 向量：歌曲信息 map + 期望首个有效 (key, value) 与 hint 布尔。
+    // expected 为 null 表示无有效 MV 标识。
+    let songs: Vec<Value> = vec![
+        // 优先级序：mv 优先于后面全部
+        json!({ "mv": "M1", "mvHash": "H", "bvid": "BV1", "aid": 42 }),
+        // 占位值跳过（"0"/空/大小写 false/null）
+        json!({ "mv": "0", "mvHash": "  ", "mvdata": "false", "mvVid": "NULL", "mvId": "real" }),
+        // 桌面形态：字段全在 rawData
+        json!({ "source_type": "plugin", "plugin_id": "p1", "rawData": { "vid_hash": "vh9", "hash": "hk" } }),
+        // 移动形态：musicfree 格式合并后顶层有值
+        json!({ "format": "musicfree", "pluginId": "p1", "mv": "mv-top", "musicInfo": { "mv": "inner" } }),
+        // 数字/布尔值字符串化判定
+        json!({ "aid": 12345 }),
+        json!({ "hash": true }),
+        json!({ "cid": 0 }),
+        // 无任何有效标识
+        json!({ "title": "song", "artist": "a", "mv": null }),
+        json!({ "bvid": "", "aid": false }),
+        json!({}),
+    ];
+
+    let vectors: Vec<Value> = songs
+        .iter()
+        .map(|song| {
+            let hit = extract_mv_id(song);
+            json!({
+                "song": song,
+                "expected_hit_key": hit.as_ref().map(|(_, k, _)| *k),
+                "expected_hit_value": hit.as_ref().map(|(_, _, v)| v.clone()),
+                "expected_hint": hit.is_some(),
+            })
+        })
+        .collect();
+
+    json!({
+        "source": "XianYu-Music-Core src/music/mv_id.rs（Mobile _kMvIdKeys/_hasMvIdentityHint / Desktop MV_ID_KEYS/hasMvIdentityHint 收敛单点）",
+        "regenerate": "cd XianYu-Music-Core; $env:UPDATE_FIXTURES='1'; cargo test --test decision_fixtures；随后复制到桌面 fixtures/core/ 与 Mobile test/fixtures/core/（Watch 无消费方不拷贝）",
+        "mv_id_keys": keys,
+        "invalid_value_literals": ["", "0", "false", "null"],
+        "invalid_value_semantics": "字符串 trim 后为空/\"0\"/大小写不敏感的 false/null 视为无标识；数字/布尔先字符串化再判定",
+        "lookup_semantics": "先查歌曲 map 顶层键（移动端 mvSongOf 合并后语义），顶层无果再查嵌套 rawData 对象（桌面端 nestedValue(rawData) 语义）",
+        "vectors": vectors,
+        "not_sunk": [
+            "错误短文案 _shortMvError/shortMvError：错误码枚举与播放器 UI 耦合，留在端上",
+            "插件门控 isMusicVideoSong（source_type==='plugin' 且有 plugin_id）：端上 Song/QueueItem 模型语义",
+            "探测结果缓存 _mvProbeResult：端内带状态行为"
+        ],
+        "known_divergences": [
+            "字段位置：桌面只查 rawData；移动查合并后顶层（含 rawData 四键回填）。Core 取并集：顶层优先、rawData 兜底"
+        ]
+    })
+}
+
+// ===================== 同步触发面 fixture =====================
+
+fn dirty_section_strs(sections: &[DirtySection]) -> Vec<&'static str> {
+    sections.iter().map(|s| s.domain_str()).collect()
+}
+
+fn build_sync_trigger_fixture() -> Value {
+    let change_kinds = [
+        "playlist_added",
+        "playlist_removed",
+        "playlist_updated",
+        "playlist_reordered",
+        "plugin_installed",
+        "plugin_removed",
+        "plugin_updated",
+        "plugin_replaced",
+        "favorite_added",
+        "favorite_removed",
+        "favorite_updated",
+        "favorites_reordered",
+        "settings_changed",
+        "settings_section_changed",
+        "history_appended",
+        "history_cleared",
+        "cloud_cred_bound",
+        "cloud_cred_rotated",
+        // 未登记类：空映射，不触发
+        "",
+        "playlists_changed",
+        "PLAYLIST_ADDED",
+    ];
+    let vectors: Vec<Value> = change_kinds
+        .iter()
+        .map(|k| {
+            json!({
+                "change_kind": k,
+                "expected_sections": dirty_section_strs(sections_for_change(k)),
+            })
+        })
+        .collect();
+
+    json!({
+        "source": "XianYu-Music-Core src/sync/trigger_policy.rs（Mobile SyncTrigger.markDirty + auto_sync.dart _onDirty/_syncDomains / Desktop autoSync.ts triggerSync + usePlaylistSyncCore.ts collectionsStore.$subscribe 收敛单点）",
+        "regenerate": "cd XianYu-Music-Core; $env:UPDATE_FIXTURES='1'; cargo test --test decision_fixtures；随后复制到桌面 fixtures/core/ 与 Mobile test/fixtures/core/（Watch 无消费方不拷贝）",
+        "dirty_debounce_secs": DIRTY_DEBOUNCE_SECS,
+        "domain_strings": ["playlists", "plugins", "favorites", "settings", "history", "cloud_creds"],
+        "vectors": vectors,
+        "not_sunk": [
+            "端内 timer 调度：8s 防抖 Timer、移动 busy 重试 15s、60s 周期心跳、nextSyncAt 持久化，均保留端上"
+        ],
+        "known_divergences": [
+            "桌面 collectionsStore.$subscribe 不区分脏域：任意集合变更整轮 performAutoSync（域内由 upload 开关与内容对比收敛）；移动 _syncDomains 按域分发",
+            "移动 SyncTrigger.settings 常量已定义但从未 markDirty；设置域仅走周期同步。Core 保留 settings_changed→[Settings] 映射供端上对齐",
+            "播放历史/网盘凭据两端均不在 dirty 触发面（仅周期同步）；Core 给出映射但不要求接入"
+        ]
+    })
+}
+
 // ===================== 测试入口 =====================
 
 #[test]
@@ -299,6 +417,53 @@ fn plugin_update_guard_fixture_matches_core() {
     let path = fixtures_dir().join("plugin_update_guard.json");
     write_if_requested(&path, &built);
     assert_eq!(load_fixture(&path), built, "plugin_update_guard.json 与 Core 实现漂移");
+}
+
+#[test]
+fn mv_id_fixture_matches_core() {
+    let built = build_mv_id_fixture();
+    let path = fixtures_dir().join("mv_id_vectors.json");
+    write_if_requested(&path, &built);
+    assert_eq!(load_fixture(&path), built, "mv_id_vectors.json 与 Core 实现漂移");
+}
+
+#[test]
+fn sync_trigger_fixture_matches_core() {
+    let built = build_sync_trigger_fixture();
+    let path = fixtures_dir().join("sync_trigger_vectors.json");
+    write_if_requested(&path, &built);
+    assert_eq!(load_fixture(&path), built, "sync_trigger_vectors.json 与 Core 实现漂移");
+}
+
+// 复算抽查：向量值与 Core 函数直接一致（防 fixture 生成器自身漂移）
+#[test]
+fn mv_id_vectors_selfcheck() {
+    let built = build_mv_id_fixture();
+    for v in built["vectors"].as_array().unwrap() {
+        let got = extract_mv_id(&v["song"]);
+        let want_key: Option<&str> = v["expected_hit_key"].as_str();
+        let want_hint = v["expected_hint"].as_bool().unwrap();
+        assert_eq!(got.is_some(), want_hint, "hint {}", v["song"]);
+        assert_eq!(got.as_ref().map(|(_, k, _)| *k), want_key, "key {}", v["song"]);
+        if let (Some((_, _, val)), Some(want_val)) = (&got, v["expected_hit_value"].as_str()) {
+            assert_eq!(val, want_val, "value {}", v["song"]);
+        }
+    }
+}
+
+#[test]
+fn sync_trigger_vectors_selfcheck() {
+    let built = build_sync_trigger_fixture();
+    for v in built["vectors"].as_array().unwrap() {
+        let got = dirty_section_strs(sections_for_change(v["change_kind"].as_str().unwrap()));
+        let want: Vec<&str> = v["expected_sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_str().unwrap())
+            .collect();
+        assert_eq!(got, want, "change_kind {}", v["change_kind"]);
+    }
 }
 
 // 复算抽查：向量值与 Core 函数直接一致（防 fixture 生成器自身漂移）

@@ -31,6 +31,7 @@ pub mod security;
 pub mod settings_store;
 pub mod settings_sync;
 pub mod statistics;
+pub mod sync; // 自动同步触发面：DirtySection 枚举/防抖常量/变更→同步域映射单点
 pub mod toolbox;
 pub mod validation; // 账号字段校验单点实现
 pub mod version;
