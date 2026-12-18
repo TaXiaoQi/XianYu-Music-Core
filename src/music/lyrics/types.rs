@@ -245,6 +245,15 @@ pub struct SemanticLine {
     pub is_bg: bool,
     pub is_duet: bool,
     pub is_duet_partner: bool,
+    /// 启发式判定：主行是 CJK 行、副行是其罗马化音译（如粤拼），而非「拉丁主行 + 中文翻译」。
+    /// 自桌面端 semantic 收敛下沉（false 时不序列化，前端契约不变）。
+    #[serde(skip_serializing_if = "is_false")]
+    pub is_romanized: bool,
+}
+
+/// serde 条件序列化：false 时不输出该键（对齐桌面端 model.rs 冻结契约）。
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -275,6 +284,9 @@ pub struct LyricLinePayload {
     pub is_bg: bool,
     pub is_duet: bool,
     pub is_duet_partner: bool,
+    /// 启发式判定：这行是把 CJK 行与其罗马化音译交换后的结果，罗马音子行应无视全局开关显示。
+    #[serde(skip_serializing_if = "is_false")]
+    pub is_romanized: bool,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]

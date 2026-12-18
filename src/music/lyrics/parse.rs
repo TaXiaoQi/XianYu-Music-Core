@@ -10,7 +10,9 @@ pub static LQE_LIKE_MARKER_RE: OnceLock<Regex> = OnceLock::new();
 /// 制作信息行（作词/作曲/编曲/演唱/混音等），不是可演唱歌词，应排除出主歌词。
 pub fn is_credit_line(text: &str) -> bool {
     let re = CREDIT_LINE_RE.get_or_init(|| {
-        Regex::new(r"^(?:(?:作)?词|(?:作)?詞|曲|作曲|编曲|編曲|词曲|詞曲|原唱|演唱|歌手|制作(?:人)?|製作(?:人)?|出品|发行|發行|策划|策劃|统筹|統籌|监制|監製|导演|導演|混音|母带|母帶|录音|錄音|和声|和聲|翻唱|原曲|歌名|歌曲|专辑|專輯|标题|標題|调教|調教|调声|調聲|曲绘|曲繪|曲絵|绘图|繪圖|画师|畫師|视频|視頻|映像|动画|動畫|written\s+by|vocal|lyrics?|lyricist|composer|music|arrange(?:r|ment)?|producer|produced\s+by|mix|master(?:ing)?|recording|staff|pv|mv|movie|video|animation|illustration|illustrator)\s*[:：]").unwrap()
+        // 自桌面端 vocal.rs 收敛下沉：覆盖「词/曲」组合变体、主唱/翻译/字幕/
+        // 乐器等名单变体，前缀后允许少量缓冲字符（如「作词者：」「原曲：xxx」）
+        Regex::new(r"(?i)^(?:(?:作)?词|(?:作)?詞|曲|作曲|编曲|編曲|词曲|詞曲|(?:作)?[词詞]\s*[/、&＆]\s*曲|原唱|演唱|主唱|领唱|領唱|和音|和声|和聲|歌手|歌词|歌詞|制作|製作|出品|发行|發行|策划|策劃|统筹|統籌|监制|監製|导演|導演|混音|母带|母帶|录音|錄音|翻译|翻譯|譯|字幕|后期|後期|压制|壓制|来源|來源|出处|封面|美工|鸣谢|鳴謝|感谢|感謝|宣传|宣傳|赞助|贊助|吉他|贝斯|貝斯|贝司|貝司|鼓|键盘|鍵盤|钢琴|鋼琴|提琴|二胡|琵琶|古筝|古箏|笛子|箫|簫|口琴|萨克斯|薩克斯|小号|小號|长笛|長笛|竖琴|豎琴|lyrics?|lyricist|compos(?:er|ed)|music|arrang(?:er|ement|ed)|produc(?:er|ed|tion)|mix(?:ed|ing)?|master(?:ed|ing)?|record(?:ed|ing)?|vocal(?:s|ist)?|guitar|bass|drums?|piano|keyboard|violin|cello|viola|strings|brass|flute|trumpet|sax(?:ophone)?|translator|subtitle|cover|artwork|design|copyright|staff|pv|mv|movie|video|animation|illustration|illustrator|thanks|written|wrote)[^:：\r\n]{0,4}\s*[:：]").unwrap()
     });
     re.is_match(text.trim())
 }
@@ -34,7 +36,7 @@ pub fn detect_speaker_prefix(text: &str) -> (Option<String>, String) {
     }
 
     let non_speaker = NON_SPEAKER_LABEL_RE.get_or_init(|| {
-        Regex::new(r"^(?:制作|出品|发行|發行|策划|策劃|监制|監製|混音|母带|母帶|录音|錄音|和声|和聲|翻唱|原曲|歌名|歌曲|专辑|專輯|标题|標題|调教|調教|调声|調聲|曲绘|曲繪|曲絵|绘图|繪圖|画师|畫師|视频|視頻|映像|动画|動畫|artist|album|title|producer|produced\s+by|mix|master(?:ing)?|staff|pv|mv|movie|video|animation|illustration|illustrator)$").unwrap()
+        Regex::new(r"(?i)^(?:作词|作詞|作曲|填词|填詞|制作|出品|发行|發行|策划|策劃|监制|監製|混音|母带|母帶|录音|錄音|和声|和聲|翻唱|原曲|歌名|歌曲|专辑|專輯|标题|標題|调教|調教|调声|調聲|曲绘|曲繪|曲絵|绘图|繪圖|画师|畫師|视频|視頻|映像|动画|動畫|演唱|主唱|领唱|領唱|和音|歌词|歌詞|词曲|詞曲|原唱|翻译|翻譯|譯|字幕|后期|後期|压制|壓制|来源|來源|出处|封面|美工|鸣谢|鳴謝|感谢|感謝|宣传|宣傳|赞助|贊助|吉他|贝斯|貝斯|贝司|貝司|鼓|键盘|鍵盤|钢琴|鋼琴|提琴|二胡|琵琶|古筝|古箏|笛子|箫|簫|口琴|萨克斯|薩克斯|小号|小號|长笛|長笛|竖琴|豎琴|artist|album|title|producer|mix|master(?:ing)?|staff|pv|mv|movie|video|animation|illustration|illustrator|lyrics?|lyricist|composer|music|arranger|vocal(?:s|ist)?|guitar|bass|drums?|piano|keyboard|violin|cello|viola|strings|brass|flute|trumpet|sax(?:ophone)?|translator|subtitle|cover|artwork|design|copyright|thanks)$").unwrap()
     });
     if non_speaker.is_match(name) {
         return (None, trimmed.to_string());
@@ -161,16 +163,28 @@ pub fn split_parenthetical_vocal(text: &str) -> Option<(String, String)> {
     Some((main_text, duet_text))
 }
 
-/// 判断歌词是否呈现对唱/和声证据：存在演唱者标签前缀，或出现多个不同的括号和声段。
-/// 近似 BakaMusic 的"双歌手"门控——无对唱证据时不拆分括号，避免误伤普通括号歌词。
+/// 判断歌词是否呈现对唱/和声证据：
+/// 说话人前缀 >= 2 处且不破坏「前缀只在行首块出现」的豁免，或出现 >= 2 种不同的和声括注。
+/// 近似 BakaMusic 的"双歌手"门控——无对唱证据时不拆分括号与说话人前缀，避免误伤普通歌词。
 pub fn has_duet_vocal_evidence(lines: &[ParsedLine]) -> bool {
-    let mut speaker_count = 0;
+    let mut speaker_count = 0usize;
+    let mut plain_row_seen = false;
+    let mut prefix_after_plain = false;
     let mut vocal_contents = HashSet::new();
     let re =
         PARENTHETICAL_VOCAL_RE.get_or_init(|| Regex::new(r"[（(]([^()（）\r\n]+)[)）]").unwrap());
     for line in lines {
-        if line.speaker.is_some() {
+        if line.is_bg {
+            continue;
+        }
+        let (speaker, _) = detect_speaker_prefix(&line.text);
+        if speaker.is_some() {
             speaker_count += 1;
+            if plain_row_seen {
+                prefix_after_plain = true;
+            }
+        } else if !line.text.trim().is_empty() {
+            plain_row_seen = true;
         }
         for caps in re.captures_iter(&line.text) {
             let content = caps.get(1).unwrap().as_str().trim();
@@ -182,33 +196,34 @@ pub fn has_duet_vocal_evidence(lines: &[ParsedLine]) -> bool {
             }
         }
     }
-    speaker_count >= 2 || vocal_contents.len() >= 2
+    (speaker_count >= 2 && (!plain_row_seen || prefix_after_plain))
+        || vocal_contents.len() >= 2
 }
 
-/// 对解析出的行做演唱者/和声标注：整行背景和声、演唱者前缀、括号和声拆分。
+/// 对解析出的行做演唱者/和声标注：
+/// 1) 整行括号包裹 → 背景和声行（剥壳）；
+/// 2) 有对唱证据时，说话人前缀落位；
+/// 3) 有对唱证据时，把行内「主唱 (和声)」拆成主行 + 伴唱搭档行。
 pub fn annotate_line_vocals(lines: &mut Vec<ParsedLine>) {
-    let mut expanded = Vec::with_capacity(lines.len());
-    for mut line in lines.drain(..) {
+    for line in lines.iter_mut() {
         if let Some(inner) = strip_whole_wrapped(&line.text) {
             line.is_bg = true;
             line.text = inner;
         }
+    }
 
+    if !has_duet_vocal_evidence(lines) {
+        return;
+    }
+    for line in lines.iter_mut() {
         let (speaker, rest) = detect_speaker_prefix(&line.text);
         if let Some(speaker) = speaker {
             line.speaker = Some(speaker);
             line.text = rest;
             line.is_duet = true;
         }
-
-        expanded.push(line);
     }
-    *lines = expanded;
 
-    // 括号和声拆分仅在歌词存在对唱证据时进行（近似 BakaMusic 的双歌手门控）。
-    if !has_duet_vocal_evidence(lines) {
-        return;
-    }
     let mut split = Vec::with_capacity(lines.len());
     for mut line in lines.drain(..) {
         if !line.is_bg {
@@ -437,7 +452,6 @@ pub fn parse_netease_json_word_lrc(raw: &str) -> Vec<ParsedLine> {
         if text.trim().is_empty() {
             continue;
         }
-        insert_latin_word_gaps(&mut words);
         text = words
             .iter()
             .map(|word| word.text.as_str())
@@ -760,14 +774,22 @@ pub fn sort_parsed_lines(lines: &mut [ParsedLine]) {
     });
 }
 
+/// 收尾规整（对齐桌面端 normalize_row_ends）：行结束时间不得早于行开始；
+/// LRC 默认 5s 结束与下一行起点取大者；显式给出的结束时间（LQE/LYL 等）原样保留。
 pub fn normalize_end_times(lines: &mut [ParsedLine]) {
     sort_parsed_lines(lines);
 
     for index in 0..lines.len() {
         let current_start = lines[index].start_ms;
         let next_start = lines.get(index + 1).map(|line| line.start_ms);
-        let fallback_end = next_start.unwrap_or(current_start.saturating_add(5000));
-        lines[index].end_ms = lines[index].end_ms.max(current_start.max(fallback_end));
+        let natural_end = next_start.unwrap_or(current_start.saturating_add(5000));
+        if lines[index].source_format == ParsedLineSourceFormat::Lrc
+            && lines[index].end_ms == current_start.saturating_add(5000)
+        {
+            lines[index].end_ms = lines[index].end_ms.max(current_start.max(natural_end));
+        } else if lines[index].end_ms <= current_start {
+            lines[index].end_ms = natural_end.max(current_start);
+        }
     }
 }
 
@@ -921,19 +943,31 @@ pub fn prepare_source_line(
         })
         .collect::<Vec<_>>();
     words.sort_by(|left, right| left.start_ms.cmp(&right.start_ms));
-    insert_latin_word_gaps(&mut words);
 
-    let raw_text = sanitize_line_text(
-        &words
+    let raw_text_source = if !line.words.is_empty() {
+        line.words
+            .iter()
+            .map(|word| word.word.as_str())
+            .collect::<String>()
+    } else {
+        words
             .iter()
             .map(|word| word.text.as_str())
-            .collect::<String>(),
-    );
+            .collect::<String>()
+    };
+    let raw_text = sanitize_line_text(&raw_text_source);
     let (explicit_role, text) = detect_explicit_role(&raw_text);
     let translated_text = sanitize_line_text(line.translated_lyric.as_str());
     let roman_text = sanitize_line_text(line.roman_lyric.as_str());
 
     if text.is_empty() && translated_text.is_empty() && roman_text.is_empty() && words.is_empty() {
+        return None;
+    }
+    // 纯分隔行（///、--- 之类）没有信息量，直接丢弃（对齐桌面端）。
+    let divider_only = text.chars().all(|c| {
+        c == '/' || c == '\\' || c == '_' || c == '-' || c == '—' || c == '–' || c.is_whitespace()
+    });
+    if divider_only && translated_text.is_empty() && roman_text.is_empty() {
         return None;
     }
 
@@ -1009,7 +1043,7 @@ pub fn parse_inline_square_timed_line(
         return None;
     }
 
-    let mut words = markers
+    let words = markers
         .windows(2)
         .filter_map(|window| {
             let (_, current_end, current_start_ms) = window[0];
@@ -1036,7 +1070,6 @@ pub fn parse_inline_square_timed_line(
     if words.is_empty() {
         return None;
     }
-    insert_latin_word_gaps(&mut words);
 
     let text = sanitize_line_text(
         &words
@@ -1056,6 +1089,73 @@ pub fn parse_inline_square_timed_line(
         start_ms: first_start,
         end_ms: last_end.max(first_start),
         text: normalized_text,
+        words: Some(words),
+        translated_text: None,
+        roman_text: None,
+        source_format: ParsedLineSourceFormat::Eslrc,
+        source_index: source_index as f64,
+        explicit_role,
+        speaker: None,
+        is_bg: false,
+        is_duet: false,
+        is_duet_partner: false,
+    })
+}
+
+/// `[t]词(s,d)词(s,d)`：圆括号内为相对行首的相对起点与时长（对齐桌面端
+/// line_from_paren_word_marks，桌面端归入 Eslrc 逐字源）。
+pub fn parse_paren_word_marks_line(
+    line: &str,
+    source_index: usize,
+) -> Option<ParsedLine> {
+    static PAREN_WORD_RE: OnceLock<Regex> = OnceLock::new();
+    let re = PAREN_WORD_RE
+        .get_or_init(|| Regex::new(r"([^()]*)\((\d+),(\d+)(?:,\d+)?\)").unwrap());
+
+    let marks = collect_markers(line, '[', ']');
+    let (_, body_from, line_start) = *marks.first()?;
+    let body = &line[body_from..];
+    if !body.contains('(') || !body.contains(')') {
+        return None;
+    }
+
+    let mut words = Vec::new();
+    for caps in re.captures_iter(body) {
+        let text = sanitize_word_text(&caps[1]);
+        if text.is_empty() {
+            continue;
+        }
+        let relative_start: u32 = caps[2].parse().unwrap_or(0);
+        let duration: u32 = caps[3].parse().unwrap_or(0);
+        let start_ms = line_start.saturating_add(relative_start);
+        words.push(ParsedWord {
+            text,
+            start_ms,
+            end_ms: start_ms.saturating_add(duration),
+            roman_text: None,
+        });
+    }
+    if words.is_empty() {
+        return None;
+    }
+
+    let joined = sanitize_line_text(
+        &words
+            .iter()
+            .map(|word| word.text.clone())
+            .collect::<String>(),
+    );
+    if joined.is_empty() {
+        return None;
+    }
+    let (explicit_role, text) = detect_explicit_role(&joined);
+    let head_start = words.first()?.start_ms;
+    let tail_ms = words.last().map(|word| word.end_ms).unwrap_or(head_start);
+
+    Some(ParsedLine {
+        start_ms: head_start,
+        end_ms: tail_ms.max(head_start),
+        text,
         words: Some(words),
         translated_text: None,
         roman_text: None,
@@ -1143,8 +1243,6 @@ pub fn parse_enhanced_lrc_line(line: &str, source_index: usize) -> Option<Parsed
         return None;
     }
 
-    insert_latin_word_gaps(&mut words);
-
     let text = sanitize_line_text(
         &words
             .iter()
@@ -1211,10 +1309,35 @@ pub fn parse_plain_lrc_line(line: &str, source_index: usize) -> Vec<ParsedLine> 
             return vec![parsed];
         }
     }
+    if body.contains('(') && body.contains(')') {
+        if let Some(parsed) = parse_paren_word_marks_line(line, source_index) {
+            return vec![parsed];
+        }
+    }
 
     let (explicit_role, normalized_text) = detect_explicit_role(body);
     if normalized_text.is_empty() {
-        return Vec::new();
+        // 空文本时间行（间奏占位）保留给 finalize_lrc_blank_lines 作为收尾标记，
+        // 其 start == end，由收尾逻辑决定是否顶到上一行结束时间（对齐桌面端）。
+        return leading
+            .into_iter()
+            .enumerate()
+            .map(|(offset, (_, _, start_ms))| ParsedLine {
+                start_ms,
+                end_ms: start_ms,
+                text: String::new(),
+                words: None,
+                translated_text: None,
+                roman_text: None,
+                source_format: ParsedLineSourceFormat::Lrc,
+                source_index: source_index as f64 + (offset as f64 * 0.001),
+                explicit_role: None,
+                speaker: None,
+                is_bg: false,
+                is_duet: false,
+                is_duet_partner: false,
+            })
+            .collect();
     }
 
     leading

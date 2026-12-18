@@ -53,7 +53,9 @@ pub fn build_candidate_lines(lines: &[ParsedLine]) -> Vec<LyricTrackLine> {
     let mut candidates = Vec::new();
 
     for (index, line) in lines.iter().enumerate() {
-        if !line.text.is_empty() {
+        // 制作信息行（作词/作曲/演唱名单等）不是可演唱歌词，不进入主轨候选
+        // （对齐桌面端 candidate_track_rows 的 is_production_credit 过滤）。
+        if !line.text.is_empty() && !is_credit_line(&line.text) {
             candidates.push(LyricTrackLine {
                 id: format!("parsed:{index}:main"),
                 start_ms: line.start_ms,
@@ -238,6 +240,34 @@ pub fn should_keep_separate_for_script_similarity(
         .any(|line| line.script_profile.dominant_script == candidate.script_profile.dominant_script)
 }
 
+/// 译文行可能比主行早或晚几十到几百毫秒（不同歌词源的主行/译文先后与偏移都不一样）。
+/// 分组容差按行距收缩，译文与主行相邻时容差会被压到偏移的 1/4，非零偏移就合不上组，
+/// 译文被迫成为独立一行。这里对「一侧是纯汉字、另一侧不是」的相邻行在 800ms 窗口内
+/// 单独放行；谁当主行、谁当译文仍由既有角色判定决定（对齐桌面端
+/// is_script_changed_attachment）。
+const TRANSLATION_ATTACH_WINDOW_MS: u32 = 800;
+
+fn is_script_changed_attachment(group: &[LyricTrackLine], candidate: &LyricTrackLine) -> bool {
+    let Some(first) = group.first() else {
+        return false;
+    };
+    if candidate.start_ms.abs_diff(first.start_ms) > TRANSLATION_ATTACH_WINDOW_MS {
+        return false;
+    }
+    if matches!(candidate.explicit_role, Some(ExplicitLineRole::Translation)) {
+        return true;
+    }
+    // 候选行自身像日语（含假名）→ 更可能是「下一句歌词」，不该被当成译文
+    if is_japanese_like(&candidate.script_profile) {
+        return false;
+    }
+    // 一侧是纯汉字（无假名/谚文）、另一侧不是 → 疑似「主行 + 译文」对。
+    // 罗马音（纯拉丁）刻意不在此列：合组后既有角色判定不会把文本挂回主行的 roman_text，
+    // 放行只会把罗马音行整行吞掉，故维持原行为。
+    has_han_translation_content(&candidate.script_profile)
+        != has_han_translation_content(&first.script_profile)
+}
+
 pub fn group_candidate_lines(lines: &[LyricTrackLine]) -> Vec<Vec<LyricTrackLine>> {
     if lines.is_empty() {
         return Vec::new();
@@ -272,7 +302,8 @@ pub fn group_candidate_lines(lines: &[LyricTrackLine]) -> Vec<Vec<LyricTrackLine
             find_context_start(lines, group_start_index, -1),
             find_context_start(lines, group_start_index, 1),
         );
-        let within_tolerance = line.start_ms.abs_diff(current_group[0].start_ms) <= tolerance;
+        let within_tolerance = line.start_ms.abs_diff(current_group[0].start_ms) <= tolerance
+            || is_script_changed_attachment(current_group, line);
 
         if within_tolerance && !should_keep_separate_for_script_similarity(current_group, line) {
             current_group.push(line.clone());
