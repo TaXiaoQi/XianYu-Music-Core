@@ -479,6 +479,9 @@ async fn fetch_from_web(id: &str) -> Option<QishuiPlaylistDetail> {
 
 fn extract_router_data(html: &str) -> Option<Value> {
     const ASSIGNMENT: &str = "_ROUTER_DATA = ";
+    // 归一化 CRLF：Windows 下 git autocrlf checkout 的 fixture/文件可能带 \r，
+    // 结束标记统一按 \n 匹配（网络 HTML 不受影响，归一化仅一次拷贝）
+    let html = html.replace("\r\n", "\n");
     let start = html.find(ASSIGNMENT)?;
     let json_start = start + ASSIGNMENT.len();
     let rest = &html[json_start..];
