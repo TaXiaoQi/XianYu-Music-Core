@@ -1,108 +1,134 @@
-//! 变调/变速机架 —— OLA 时间拉伸 + 线性插值重采样。
-//!
-//! 原位增强 YinDongMusic 后端的"纯线性重采样"方案，把原本仅由前端 WebAudio
-//! 处理的 `preserves_pitch`（变速保调）下沉到 Rust DSP，对齐任务目标：
-//!
-//! - **线性重采样**：用于变调 pitch_shift（经典黑胶式，音调与速度同步变化）。
-//! - **OLA 时间拉伸**：用于变速 playback_rate 且 `preserves_pitch=true` 的场景，
-//!   用 Hann 窗 50% 重叠相加（perfect COLA）在保持音调的前提下拉伸/压缩时间轴。
-//! - **两者叠加**：变速保调(OLA) 再叠变调(重采样)，输出采样率仍等于原始采样率
-//!   （音调不受变速影响，仅受 pitch_shift 影响）。
-//!
-//! 流式接口保持与之前一致（`fill` 逐帧输出，跨帧状态常驻），对外不新增 API。
-
+﻿use super::phase_vocoder::PhaseVocoder;
 use super::SoundEffectSettings;
-use std::collections::VecDeque;
-
-/// Hann 窗 50% 重叠的 OLA 分段帧数（越大越平稳，时延略增）。
-const OLA_SEG: usize = 1024;
-/// 每次发射的跳出帧数（= seg/2，保证 perfect COLA）。
-const OLA_HOP: usize = OLA_SEG / 2;
-
-/// 线性插值重采样 + OLA 时间拉伸的复合变速变调处理器。
-pub struct PitchRateProcessor {
-    // PitchRateProcessor
-    channels: usize,
-    sample_rate: f32,
-
-    // 是否启用各阶段
-    do_ola: bool,      // OLA 时间拉伸（变速保调）
-    ola_stretch: f64,  // 拉伸因子（>1 变慢，<1 变快）
-    do_resample: bool, // 线性重采样（变调）
-    resample_ratio: f64,
-
-    // 原始输入缓冲（OLA 的原始输入；无 OLA 时作为重采样直接输入）
-    input_buf: VecDeque<f32>,
-    // OLA 输出缓冲（OLA→重采样 或 直接输出）
-    ola_q: VecDeque<f32>,
-
-    // OLA 内部状态
-    ola_out: Vec<f32>, // 环形输出累加器（seg*ch）
-    ola_head: usize,   // 尚未发射的首样本位置（样本下标）
-    ola_pos: f64,      // 下一分段的输入帧起点（含小数）
-    ola_win: Vec<f32>, // 周期 Hann 窗
-    raw_eof: bool,     // inner 是否已 EOF
-
-    // 重采样拖尾补零帧数
-    tail_zero_frames: usize,
-
-    // 重采样读取位置（帧单位，含小数）。仅重采样模式下有意义。
-    read_src_pos: f64,
+use std::collections::{VecDeque};
+#[derive(Clone)]
+struct AaBiquad {
+    b0: f32,
+    b1: f32,
+    b2: f32,
+    a1: f32,
+    a2: f32,
+    x1: Vec<f32>,
+    x2: Vec<f32>,
+    y1: Vec<f32>,
+    y2: Vec<f32>,
+    cutoff: f32,
+    enabled: bool,
 }
 
-impl PitchRateProcessor {
-    // PitchRateProcessor
-    pub fn new(channels: u16, sample_rate: u32) -> Self {
-        let ch = (channels as usize).max(1);
-        let mut win = vec![0.0f32; OLA_SEG];
-        for (k, w) in win.iter_mut().enumerate() {
-            let th = (std::f32::consts::TAU * k as f32) / OLA_SEG as f32;
-            *w = 0.5 * (1.0 - th.cos());
-        }
+impl AaBiquad {
+    fn disabled(channels: usize) -> Self {
         Self {
-            channels: ch,
-            sample_rate: sample_rate as f32,
-            do_ola: false,
-            ola_stretch: 1.0,
-            do_resample: false,
-            resample_ratio: 1.0,
-            input_buf: VecDeque::with_capacity(16384),
-            ola_q: VecDeque::with_capacity(8192),
-            ola_out: vec![0.0f32; OLA_SEG * ch],
-            ola_head: 0,
-            ola_pos: 0.0,
-            ola_win: win,
-            raw_eof: false,
-            tail_zero_frames: 0,
-            read_src_pos: 0.0,
+            b0: 1.0,
+            b1: 0.0,
+            b2: 0.0,
+            a1: 0.0,
+            a2: 0.0,
+            x1: vec![0.0; channels],
+            x2: vec![0.0; channels],
+            y1: vec![0.0; channels],
+            y2: vec![0.0; channels],
+            cutoff: 0.0,
+            enabled: false,
         }
     }
 
-    pub fn prepare(&mut self, sample_rate: f32, channels: usize) {
-        self.sample_rate = sample_rate;
-        self.channels = channels.max(1);
-        self.input_buf.clear();
-        self.ola_q.clear();
-        self.ola_out.fill(0.0);
-        self.ola_head = 0;
-        self.ola_pos = 0.0;
-        self.raw_eof = false;
-        self.downstream_reset();
+    fn set_lowpass(&mut self, sample_rate: f32, fc: f32, channels: usize) {
+        if channels != self.x1.len() {
+            *self = Self::disabled(channels);
+        }
+        let fc = fc.clamp(20.0, 0.49 * sample_rate);
+        let w0 = std::f32::consts::TAU * fc / sample_rate;
+        let cosw = w0.cos();
+        let alpha = w0.sin() / (2.0 * std::f32::consts::SQRT_2);
+        let a0 = 1.0 + alpha;
+        self.b0 = ((1.0 - cosw) * 0.5) / a0;
+        self.b1 = (1.0 - cosw) / a0;
+        self.b2 = self.b0;
+        self.a1 = (-2.0 * cosw) / a0;
+        self.a2 = (1.0 - alpha) / a0;
+        self.cutoff = fc;
+        self.enabled = true;
     }
 
-    pub fn reset(&mut self) {
-        self.input_buf.clear();
-        self.ola_q.clear();
-        self.ola_out.fill(0.0);
-        self.ola_head = 0;
-        self.ola_pos = 0.0;
-        self.raw_eof = false;
-        self.downstream_reset();
+    fn reset_state(&mut self) {
+        self.x1.iter_mut().for_each(|v| *v = 0.0);
+        self.x2.iter_mut().for_each(|v| *v = 0.0);
+        self.y1.iter_mut().for_each(|v| *v = 0.0);
+        self.y2.iter_mut().for_each(|v| *v = 0.0);
     }
 
-    /// 同步参数（每 64 帧由音频线程调用）。
-    pub fn update_params(&mut self, s: &SoundEffectSettings) {
-        // 防御：0/负/NaN 视为 100（原调原速）
+    #[inline]
+    fn tick(&mut self, c: usize, x: f32) -> f32 {
+        if !self.enabled {
+            return x;
+        }
+        let y = self.b0 * x + self.b1 * self.x1[c] + self.b2 * self.x2[c]
+            - self.a1 * self.y1[c]
+            - self.a2 * self.y2[c];
+        self.x2[c] = self.x1[c];
+        self.x1[c] = x;
+        self.y2[c] = self.y1[c];
+        self.y1[c] = y;
+        y
+    }
+}
+
+pub struct PitchRateProcessor { // PitchRateProcessor
+    channels: usize, // 声道数
+    sample_rate: f32, // 采样率
+    // ---- 重采样（变调） ----
+    ratio: f64, // 重采样比率
+    read_pos: f64, // 读取位置
+    input_buf: VecDeque<f32>, // 输入缓冲
+    active: bool, // 激活状态
+    aa_filter: AaBiquad,
+
+    // ---- 纯黑胶变速（sample_rate 调整，样本直通） ----
+    sample_rate_mode: bool, // 变速模式
+    rate_multiplier: f32, // 速率倍率
+    // ---- 相位声码器（变速保持音钳 / 变调速度补偿） ----
+    stretcher: PhaseVocoder,
+
+    eof: bool, // 结束标记
+} // PitchRateProcessor
+impl PitchRateProcessor { // PitchRateProcessor
+    pub fn new(channels: u16, sample_rate: u32) -> Self { // new
+        let ch = channels as usize; // 声道数换算
+        let sr = sample_rate as f32;
+        let mut stretcher = PhaseVocoder::new();
+        stretcher.prepare(sr, ch);
+        Self { // 初始化
+            channels: ch.max(1), // 至少单声道
+            sample_rate: sr,
+            ratio: 1.0, // 直通比率
+            read_pos: 0.0, // 起始位置
+            input_buf: VecDeque::with_capacity(8192), // 预分配输入缓冲
+            active: false, // 默认旁路
+            aa_filter: AaBiquad::disabled(ch.max(1)),
+            sample_rate_mode: false, // 默认关闭
+            rate_multiplier: 1.0, // 一倍速
+            stretcher,
+            eof: false, // 未结束
+        } // new
+    } // new
+    pub fn prepare(&mut self, sample_rate: f32, channels: usize) { // prepare
+        self.sample_rate = sample_rate; // 更新采样率
+        self.channels = channels.max(1); // 更新声道数
+        self.input_buf.clear(); // 清空缓冲
+        self.read_pos = 0.0; // 重置读取位
+        self.eof = false; // 清除结束标记
+        self.aa_filter = AaBiquad::disabled(self.channels);
+        self.stretcher.prepare(sample_rate, self.channels);
+    } // prepare
+    pub fn reset(&mut self) { // reset
+        self.input_buf.clear(); // 清空缓冲
+        self.read_pos = 0.0; // 重置读取位
+        self.eof = false; // 清除结束标记
+        self.aa_filter.reset_state();
+        self.stretcher.reset();
+    } // reset
+    pub fn update_params(&mut self, s: &SoundEffectSettings) { // update_params
         let raw_rate = if !s.playback_rate.is_finite() || s.playback_rate <= 0.0 {
             100.0
         } else {
@@ -113,424 +139,473 @@ impl PitchRateProcessor {
         } else {
             s.pitch_shift
         };
-        let rate = (raw_rate / 100.0).clamp(0.25, 4.0);
-        let pitch = (raw_pitch / 100.0).clamp(0.25, 4.0);
-
-        let pitch_changed = (pitch - 1.0).abs() >= 0.001;
-        let rate_changed = (rate - 1.0).abs() >= 0.001;
-
-        if s.preserves_pitch {
-            // 变速保调模式：OLA 负责变速，重采样负责变调（二者可叠加）。
-            // ola_stretch 是"时间拉伸因子"：>1 变慢（输出更长），<1 变快。
-            // playback_rate 是速度（100=正常，>100 更快），故取倒数映射到拉伸因子。
-            self.do_ola = rate_changed;
-            self.ola_stretch = 1.0 / rate as f64;
-            self.do_resample = pitch_changed;
-            self.resample_ratio = pitch as f64;
-            if !self.do_ola {
-                // 仅变调：重采样直接读原始输入
-                self.ola_q.clear();
+        let t = (raw_rate / 100.0).clamp(0.25, 4.0);
+        let p = (raw_pitch / 100.0).clamp(0.25, 4.0);
+        let pitch_changed = (p - 1.0).abs() >= 0.001;
+        let rate_changed = (t - 1.0).abs() >= 0.001;
+        let preserves = s.preserves_pitch;
+        if !pitch_changed && !rate_changed {
+            self.active = false; // 退出激活
+            self.sample_rate_mode = false; // 关闭变速模式
+            self.rate_multiplier = 1.0; // 恢复一倍速
+            self.ratio = 1.0; // 恢复直通
+            if self.aa_filter.enabled {
+                self.aa_filter.enabled = false;
+                self.aa_filter.cutoff = 0.0;
+                self.aa_filter.reset_state();
             }
-            if rate_changed || pitch_changed {
-                self.update_downstream_stage();
+            self.stretcher.set_stretch(1.0);
+            self.stretcher.reset();
+            return;
+        } // update_params
+
+        if !preserves && !pitch_changed {
+            self.active = false;
+            self.sample_rate_mode = true;
+            self.rate_multiplier = t;
+            self.ratio = 1.0;
+            if self.aa_filter.enabled {
+                self.aa_filter.enabled = false;
+                self.aa_filter.cutoff = 0.0;
+                self.aa_filter.reset_state();
             }
-        } else {
-            // 经典模式：与 YinDongMusic 一致，线性重采样（黑胶式），
-            // 音调与速度同步变化；仅有变速时不重采样，而是调 sample_rate。
-            if pitch_changed {
-                self.do_ola = false;
-                self.ola_q.clear();
-                self.do_resample = true;
-                // 变速叠加进重采样比率（保持原行为：pitch*rate 组合）
-                self.resample_ratio = if rate_changed {
-                    pitch as f64 * rate as f64
-                } else {
-                    pitch as f64
-                };
-                self.update_downstream_stage();
-            } else if rate_changed {
-                self.do_ola = false;
-                self.ola_q.clear();
-                self.do_resample = false;
-                self.downstream_reset();
-            } else {
-                self.do_ola = false;
-                self.do_resample = false;
-                self.ola_q.clear();
-                self.input_buf.clear();
-                self.ola_out.fill(0.0);
-                self.ola_head = 0;
-                self.ola_pos = 0.0;
-                self.raw_eof = false;
-            }
-        }
-    }
-
-    /// 重置下游重采样状态（当阶段切换时调用）。
-    fn downstream_reset(&mut self) {
-        // 重采样使用 input_buf/read_pos 内联实现；阶段切换时由实际模式显式处理。
-    }
-
-    fn update_downstream_stage(&mut self) {
-        // 重采样内部状态直接在 fill 中维护（read_src 位置）。
-    }
-
-    /// 有效采样率。
-    /// - 非保调纯变速（经典 sample_rate 模式已废弃为 OLA/重采样），此处统一返回 inner。
-    /// - OLA 变速保调：输出采样率 = inner（音调不变）。
-    /// - 重采样变调：仅在 OLA 不参与时按 ratio 修正；保调叠加时仍为 inner。
-    pub fn effective_sample_rate(&self, inner_rate: u32) -> u32 {
-        if self.do_ola {
-            inner_rate
-        } else if self.do_resample && (self.resample_ratio - 1.0).abs() >= 0.001 {
-            // 经典非保调变调：重采样改变音调同时采样率不变（样本已在时域拉伸）。
-            inner_rate
-        } else {
-            inner_rate
-        }
-    }
-
-    /// 从 inner 读取并填充一帧（channels 个样本）到 out。
-    /// 返回 false 表示输入已结束且缓冲已耗尽。
-    pub fn fill<I: Iterator<Item = f32>>(&mut self, inner: &mut I, out: &mut [f32]) -> bool {
-        let ch = self.channels;
-
-        if !self.do_ola && !self.do_resample {
-            // 纯直通
-            for i in 0..ch.min(out.len()) {
-                if let Some(s) = inner.next() {
-                    out[i] = s;
-                } else {
-                    return false;
-                }
-            }
-            return true;
+            self.stretcher.set_stretch(1.0);
+            self.stretcher.reset();
+            return;
         }
 
-        if !self.do_resample {
-            // 仅 OLA 时间拉伸（变速保调）：直接消费 ola_q
-            loop {
-                if self.ola_q.len() >= ch {
-                    for i in 0..ch.min(out.len()) {
-                        out[i] = self.ola_q.pop_front().unwrap_or(0.0);
+        let pitch_eff = if preserves { p } else { p * t };
+        let tempo = t;
+        let resample_ratio = pitch_eff;
+        let stretch_factor = (tempo / pitch_eff).clamp(0.25, 4.0);
+        self.ratio = resample_ratio as f64;
+        self.active = (resample_ratio - 1.0).abs() >= 0.001;
+
+        if self.active && resample_ratio > 1.05 {
+            let want = 0.45 * self.sample_rate / resample_ratio;
+            if (self.aa_filter.cutoff - want).abs() > want * 0.05 || !self.aa_filter.enabled {
+                self.aa_filter
+                    .set_lowpass(self.sample_rate, want, self.channels);
+            }
+        } else if self.aa_filter.enabled && !self.active {
+            self.aa_filter.enabled = false;
+            self.aa_filter.cutoff = 0.0;
+            self.aa_filter.reset_state();
+        }
+
+        self.sample_rate_mode = false;
+        self.rate_multiplier = 1.0;
+        self.stretcher.set_stretch(stretch_factor);
+    } // update_params
+    pub fn effective_sample_rate(&self, inner_rate: u32) -> u32 { // effective_sample_rate
+        if self.sample_rate_mode {
+            ((inner_rate as f32) * self.rate_multiplier)
+                .round()
+                .max(1.0) as u32
+        } else { // 反之
+            inner_rate // 原样返回
+        } // effective_sample_rate
+    } // effective_sample_rate
+    fn fill_resampled<I: Iterator<Item = f32>>(&mut self, inner: &mut I, out: &mut [f32]) -> bool {
+        let ch = self.channels; // 取声道数
+        if !self.active {
+            for c in 0..ch.min(out.len()) {
+                match inner.next() {
+                    Some(s) => out[c] = s,
+                    None => {
+                        self.eof = true;
+                        return false;
                     }
+                } // fill_resampled
+            } // fill_resampled
+            return true; // 继续供给
+        } // fill_resampled
+        if !self.eof { // 未到流末尾
+            self.ensure_input(inner); // 补充输入
+        } // fill_resampled
+        let need_frames = (self.read_pos as usize) + 4;
+        if self.input_buf.len() < need_frames * ch { // 缓冲不足
+            if self.eof { // 已到末尾
+                let idx = self.read_pos as usize; // 帧下标
+                if idx * ch < self.input_buf.len() { // 仍有余量
+                    for c in 0..ch.min(out.len()) { // 逐声道复制
+                        out[c] = self.input_buf.get(idx * ch + c).copied().unwrap_or(0.0); // 尾部样本直出
+                    } // fill_resampled
                     return true;
                 }
-                if !self.ola_pump(inner) {
-                    return false;
-                }
-            }
-        }
-
-        // 存在重采样：线性插值，从"上游"读取。
-        // 上游 = OLA 输出（保调变速）或 原始输入（仅变调）。
-        self.fill_resampled(inner, out)
-    }
-
-    /// 线性插值重采样输出一帧。上游样本经 `pull_source` 获取。
-    fn fill_resampled<I: Iterator<Item = f32>>(&mut self, inner: &mut I, out: &mut [f32]) -> bool {
+                for c in 0..ch.min(out.len()) {
+                    out[c] = 0.0;
+                } // fill_resampled
+                return false; // 供给完毕
+            } // fill_resampled
+            for c in 0..ch.min(out.len()) {
+                out[c] = 0.0;
+            } // fill_resampled
+            return true; // 填零继续
+        } // fill_resampled
+        let idx = self.read_pos.floor() as usize; // 插值基准帧
+        let t = (self.read_pos - idx as f64) as f32;
+        let t2 = t * t;
+        let t3 = t2 * t;
+        for c in 0..ch.min(out.len()) { // 逐声道插值
+            let s0 = self.input_buf[idx * ch + c]; // 前帧样本
+            let s1 = self.input_buf[(idx + 1) * ch + c]; // 当前帧样本
+            let s2 = self.input_buf[(idx + 2) * ch + c];
+            let s3 = self.input_buf[(idx + 3) * ch + c];
+            out[c] = 0.5
+                * ((2.0 * s1)
+                    + (-s0 + s2) * t
+                    + (2.0 * s0 - 5.0 * s1 + 4.0 * s2 - s3) * t2
+                    + (-s0 + 3.0 * s1 - 3.0 * s2 + s3) * t3);
+        } // fill_resampled
+        self.read_pos += self.ratio; // 推进读取位
+        let consumed = self.read_pos.floor() as usize; // 已消费帧数
+        if consumed > 0 { // 有消费才清理
+            let to_remove = (consumed * ch).min(self.input_buf.len()); // 待丢弃样本
+            for _ in 0..to_remove { // 弹出旧样本
+                self.input_buf.pop_front(); // 移除队首
+            } // fill_resampled
+            self.read_pos -= consumed as f64; // 回退余量
+        } // fill_resampled
+        true // 成功
+    } // fill_resampled
+    fn ensure_input<I: Iterator<Item = f32>>(&mut self, inner: &mut I) { // 按需补充输入
+        if self.eof { // 已结束
+            return; // 直接返回
+        } // ensure_input
+        let consumption = self.ratio.max(1.0); // 每帧消费量
+        let max_per_call = (consumption.ceil() as usize).max(1).min(32); // 单次上限
+        let target = (self.read_pos as usize) + 4;
         let ch = self.channels;
-        let ratio = self.resample_ratio;
+        for _ in 0..max_per_call { // 分批补充
+            let need_more = self.input_buf.len() < target * ch;
+            if !need_more { // 已够用
+                break; // 停止补充
+            } // ensure_input
+            let mut frame_eof = false; // 帧末标记
+            for c in 0..ch {
+                match inner.next() { // 读取下一样本
+                    Some(s) => self.input_buf.push_back(self.aa_filter.tick(c, s)),
+                    None => { // 源枯竭
+                        frame_eof = true; // 标记帧末
+                        self.input_buf.push_back(0.0); // 补静音
+                    } // ensure_input
+                } // ensure_input
+            } // ensure_input
+            if frame_eof { // 帧末处理
+                self.eof = true; // 标记结束
+                for _ in 0..ch * 4 {
+                    self.input_buf.push_back(0.0); // 填充静音
+                } // ensure_input
+                break; // 结束补充
+            } // ensure_input
+        } // ensure_input
+    } // ensure_input
 
-        if !self.raw_eof {
-            self.ensure_resample_input(inner);
+    pub fn fill<I: Iterator<Item = f32>>(&mut self, inner: &mut I, out: &mut [f32]) -> bool {
+        let ch = self.channels.min(out.len());
+        let stretch_active = self.stretcher.is_active();
+
+        if !self.active && !stretch_active && !self.sample_rate_mode {
+            return self.fill_resampled(inner, out);
         }
 
-        // 确保至少有 2 帧可插值
-        let src = self.resample_src_len();
-        if src < (self.read_src_pos.floor() as usize) + 2 {
-            if self.raw_eof && self.input_eof() {
-                // EOF：输出残余一帧
-                let idx = self.read_src_pos.floor() as usize;
-                if idx * ch < src * ch {
-                    for c in 0..ch.min(out.len()) {
-                        out[c] = self.source_sample(idx * ch + c);
-                    }
-                } else {
-                    for i in 0..ch.min(out.len()) {
-                        out[i] = 0.0;
-                    }
+        if self.sample_rate_mode {
+            return self.fill_resampled(inner, out);
+        }
+
+        if !stretch_active {
+            return self.fill_resampled(inner, out);
+        }
+
+        loop {
+            if self.stretcher.emittable_frames() >= 1 {
+                self.stretcher.pop_output(out);
+                return true;
+            }
+
+            if self.stretcher.produce() {
+                continue;
+            }
+
+            let mut frame_buf = [0.0f32; 8];
+            let got = self.fill_resampled(inner, &mut frame_buf[..ch]);
+            if got {
+                self.stretcher.push_input(&frame_buf[..ch]);
+                continue;
+            }
+
+            if !self.stretcher.is_drained() {
+                self.stretcher.set_input_eof();
+                self.stretcher.flush();
+                if self.stretcher.emittable_frames() >= 1 {
+                    self.stretcher.pop_output(out);
+                    return true;
                 }
                 return false;
             }
-            if self.raw_eof {
-                // 补零让重采样自然衰减
-                for i in 0..ch.min(out.len()) {
-                    out[i] = self.source_sample((self.read_src_pos.floor() as usize) * ch + i);
-                }
-                self.read_src_pos += ratio;
-                return true;
-            }
-            for i in 0..ch.min(out.len()) {
-                out[i] = 0.0;
-            }
-            return true;
-        }
-
-        let idx = self.read_src_pos.floor() as usize;
-        let frac = (self.read_src_pos - idx as f64) as f32;
-        for c in 0..ch.min(out.len()) {
-            let s0 = self.source_sample(idx * ch + c);
-            let s1 = self.source_sample((idx + 1) * ch + c);
-            out[c] = s0 + (s1 - s0) * frac;
-        }
-        self.read_src_pos += ratio;
-
-        let consumed = self.read_src_pos.floor() as usize;
-        if consumed > 0 {
-            self.discard_source(consumed * ch);
-            self.read_src_pos -= consumed as f64;
-        }
-        true
-    }
-
-    // =====================================================================
-    // 统一"上游样本源"抽象：让重采样既能读 OLA 输出，也能读原始输入。
-    // =====================================================================
-
-    /// 重采样读取的源缓冲区长度（帧数）。无 OLA 时 = input_buf / ch。
-    fn resample_src_len(&self) -> usize {
-        if self.do_ola {
-            self.ola_q.len() / self.channels.max(1)
-        } else {
-            self.input_buf.len() / self.channels.max(1)
+            return false;
         }
     }
-
-    fn source_sample(&self, sample_idx: usize) -> f32 {
-        if self.do_ola {
-            self.ola_q.get(sample_idx).copied().unwrap_or(0.0)
-        } else {
-            self.input_buf.get(sample_idx).copied().unwrap_or(0.0)
-        }
-    }
-
-    fn discard_source(&mut self, count: usize) {
-        let buf = if self.do_ola {
-            &mut self.ola_q
-        } else {
-            &mut self.input_buf
-        };
-        let to_remove = count.min(buf.len());
-        for _ in 0..to_remove {
-            buf.pop_front();
-        }
-    }
-
-    /// 从上游补充样本（OLA 或原始输入）到各自的源缓冲。
-    fn ensure_resample_input<I: Iterator<Item = f32>>(&mut self, inner: &mut I) {
-        if self.do_ola {
-            // 上游是 OLA：先让 OLA 产出，再供给 ola_q
-            for _ in 0..2 {
-                if self.resample_src_len() >= 8 {
-                    break;
-                }
-                if !self.ola_pump(inner) {
-                    self.raw_eof = true;
-                    break;
-                }
-            }
-            return;
-        }
-        // 上游是原始输入
-        let consumption = self.resample_ratio.max(1.0);
-        let max_per_call = (consumption.ceil() as usize).max(1).min(32);
-        let need_frames = self.read_src_pos.floor() as usize + 4;
-        for _ in 0..max_per_call {
-            if self.input_buf.len() / self.channels >= need_frames {
-                break;
-            }
-            let mut frame_eof = false;
-            for _ in 0..self.channels {
-                match inner.next() {
-                    Some(s) => self.input_buf.push_back(s),
-                    None => {
-                        frame_eof = true;
-                        self.input_buf.push_back(0.0);
-                    }
-                }
-            }
-            if frame_eof {
-                self.raw_eof = true;
-                break;
-            }
-        }
-    }
-
-    /// 是否上游原始输入已彻底耗尽。
-    fn input_eof(&self) -> bool {
-        self.raw_eof && !self.do_ola
-    }
-
-    // =====================================================================
-    // OLA 时间拉伸
-    // =====================================================================
-
-    /// 尽力生产 OLA 输出到 ola_q；返回是否可能还有后续输出。
-    /// 输入不足时尝试继续拉取 inner，拉不到则进入 EOF。
-    fn ola_pump<I: Iterator<Item = f32>>(&mut self, inner: &mut I) -> bool {
-        // 1. 尝试拉取更多原始输入（最多若干帧/次）
-        if !self.raw_eof {
-            for _ in 0..(OLA_SEG / 2) {
-                match inner.next() {
-                    Some(s) => self.input_buf.push_back(s),
-                    None => {
-                        self.raw_eof = true;
-                        // EOF 补零够放最后一个分段
-                        for _ in 0..self.channels * OLA_SEG {
-                            self.input_buf.push_back(0.0);
-                        }
-                        break;
-                    }
-                }
-            }
-        }
-
-        // 2. 反复放置分段并发射
-        loop {
-            let seg_start = self.ola_pos.floor() as usize;
-            let need_frames = seg_start + OLA_SEG;
-            if (self.input_buf.len() / self.channels) < need_frames {
-                // 输入不足：交给上层判断（EOF 或继续拉）
-                break;
-            }
-            self.ola_place(seg_start);
-            self.ola_emit();
-            // 重置 tail 计数
-            self.tail_zero_frames = 0;
-        }
-
-        self.ola_q.len() >= self.channels || !(self.raw_eof && self.ola_q.is_empty())
-    }
-
-    /// 放置一个 Hann 窗分段到环形累加器（输入位置用小数 + 线性插值保证连续性）。
-    fn ola_place(&mut self, seg_start: usize) {
-        let ch = self.channels;
-        let seg = OLA_SEG;
-        let frac = (self.ola_pos - seg_start as f64) as f32;
-        let ring_len = seg * ch;
-        // 段首写位置 = 当前发射头
-        let base = self.ola_head;
-
-        for k in 0..seg {
-            let fa = seg_start + k;
-            let w = self.ola_win[k];
-            for c in 0..ch {
-                let idx = base + (k * ch + c);
-                let ring_idx = idx % ring_len;
-                let s0 = self.input_buf.get(fa * ch + c).copied().unwrap_or(0.0);
-                let s1 = self
-                    .input_buf
-                    .get((fa + 1) * ch + c)
-                    .copied()
-                    .unwrap_or(0.0);
-                let sample = if frac > 1e-6 {
-                    s0 + (s1 - s0) * frac
-                } else {
-                    s0
-                };
-                self.ola_out[ring_idx] += sample * w;
-            }
-        }
-        self.ola_pos += OLA_HOP as f64 / self.ola_stretch;
-    }
-
-    /// 从环形累加器发射 OLA_HOP 帧到 ola_q，并推进发射头（覆盖已发射区域）。
-    fn ola_emit(&mut self) {
-        let ch = self.channels;
-        let seg = OLA_SEG;
-        let ring_len = seg * ch;
-        for k in 0..OLA_HOP {
-            for c in 0..ch {
-                let idx = (self.ola_head + k * ch + c) % ring_len;
-                let v = self.ola_out[idx];
-                self.ola_q.push_back(v);
-                // 发射后清零，为下一分段重叠相加腾出累加空间
-                self.ola_out[idx] = 0.0;
-            }
-        }
-        self.ola_head = (self.ola_head + OLA_HOP * ch) % ring_len;
-        self.tail_zero_frames += OLA_HOP;
-    }
-}
-
+} // effective_sample_rate
 #[cfg(test)]
 mod tests {
-    use super::PitchRateProcessor;
-    use crate::player::sound_effect::SoundEffectSettings;
+    use super::*;
+    use std::sync::{Arc, Mutex};
 
-    const SR: usize = 44100;
-
-    fn sine(n: usize) -> Vec<f32> {
-        (0..n)
-            .map(|i| (std::f32::consts::TAU * 440.0 * i as f32 / SR as f32).sin())
-            .collect()
+    #[test]
+    fn test_default_is_passthrough_bypass() {
+        let mut proc = PitchRateProcessor::new(2, 44100);
+        proc.prepare(44100.0, 2);
+        let mut s = SoundEffectSettings::default();
+        s.pitch_shift = 100.0;
+        s.playback_rate = 100.0;
+        s.preserves_pitch = true;
+        proc.update_params(&s);
+        assert!(!proc.sample_rate_mode);
+        assert!(!proc.stretcher.is_active());
+        assert_eq!(proc.effective_sample_rate(48000), 48000);
     }
 
-    fn run(settings: &SoundEffectSettings, input_frames: usize) -> Vec<f32> {
-        let mut p = PitchRateProcessor::new(1, SR as u32);
-        p.prepare(SR as f32, 1);
-        p.update_params(settings);
-        let mut iter = sine(input_frames).into_iter();
-        let mut out = Vec::with_capacity(input_frames * 2);
-        let mut frame = vec![0.0f32; 1];
-        let mut guard = 0;
-        let max_guard = (input_frames as u64) * 8 + 1_000_000;
-        while guard < max_guard {
-            guard += 1;
-            if !p.fill(&mut iter, &mut frame) {
-                break;
+    #[test]
+    fn test_chipmunk_rate_is_sample_rate_mode() {
+        let mut proc = PitchRateProcessor::new(2, 44100);
+        proc.prepare(44100.0, 2);
+        let mut s = SoundEffectSettings::default();
+        s.pitch_shift = 100.0;
+        s.playback_rate = 150.0;
+        s.preserves_pitch = false;
+        proc.update_params(&s);
+        assert!(proc.sample_rate_mode);
+        assert!(!proc.stretcher.is_active());
+        assert_eq!(proc.effective_sample_rate(44100), 66150);
+    }
+
+    #[test]
+    fn test_preserve_pitch_rate_uses_wsola() {
+        let mut proc = PitchRateProcessor::new(2, 44100);
+        proc.prepare(44100.0, 2);
+        let mut s = SoundEffectSettings::default();
+        s.pitch_shift = 100.0;
+        s.playback_rate = 150.0;
+        s.preserves_pitch = true;
+        proc.update_params(&s);
+        assert!(!proc.sample_rate_mode);
+        assert!(proc.stretcher.is_active());
+        assert_eq!(proc.effective_sample_rate(44100), 44100);
+    }
+
+    #[test]
+    fn test_pitch_shift_keeps_tempo() {
+        let mut proc = PitchRateProcessor::new(2, 44100);
+        proc.prepare(44100.0, 2);
+        let mut s = SoundEffectSettings::default();
+        s.pitch_shift = 80.0;
+        s.playback_rate = 100.0;
+        s.preserves_pitch = true;
+        proc.update_params(&s);
+        assert!(proc.active);
+        assert!(proc.stretcher.is_active());
+        assert_eq!(proc.effective_sample_rate(44100), 44100);
+    }
+
+    #[test]
+    fn test_no_nan_through_wsola_path() {
+        let mut proc = PitchRateProcessor::new(2, 44100);
+        let data: Vec<f32> = (0..48000 * 2)
+            .map(|i| ((i as f32 / 44100.0) * 440.0 * std::f32::consts::TAU).sin() * 0.5)
+            .collect();
+        let sink = std::sync::Arc::new(std::sync::Mutex::new(data.clone()));
+        let inner = iterator_test_source(sink);
+        proc.prepare(44100.0, 2);
+        let mut s = SoundEffectSettings::default();
+        s.pitch_shift = 100.0;
+        s.playback_rate = 130.0;
+        s.preserves_pitch = true;
+        proc.update_params(&s);
+
+        let mut out = [0.0f32; 2];
+        let mut produced = 0usize;
+        while proc.fill(&mut inner.clone(), &mut out) && produced < 200_000 {
+            assert!(out.iter().all(|v| v.is_finite()), "产生 NaN");
+            produced += 1;
+        }
+        assert!(produced > 1000, "拉伸路径产出过少: {produced}");
+    }
+
+    #[test]
+    fn test_pitch_shift_semitone_accuracy() {
+        let sr = 44100.0_f32;
+        let freq = 440.0_f32;
+        let semitones = 3.0_f32;
+        let expected = freq * 2.0f32.powf(semitones / 12.0);
+
+        let mut data: Vec<f32> = Vec::with_capacity((sr as usize) * 6 * 2);
+        for i in 0..(sr as usize) * 6 {
+            let s = (freq * (i as f32 / sr) * std::f32::consts::TAU).sin() * 0.5;
+            data.push(s);
+            data.push(s);
+        }
+        let sink = std::sync::Arc::new(std::sync::Mutex::new(data));
+        let inner = iterator_test_source(sink);
+
+        let mut proc = PitchRateProcessor::new(2, 44100);
+        proc.prepare(44100.0, 2);
+        let mut s = SoundEffectSettings::default();
+        s.pitch_shift = 100.0 * 2.0f32.powf(semitones / 12.0);
+        s.playback_rate = 100.0;
+        s.preserves_pitch = true;
+        proc.update_params(&s);
+
+        let mut out = [0.0f32; 2];
+        let mut collected: Vec<f32> = Vec::new();
+        let mut src = inner;
+        while proc.fill(&mut src, &mut out) && collected.len() < 44100 * 6 {
+            collected.push(out[0]);
+            collected.push(out[1]);
+        }
+        assert!(collected.len() > 44100 * 2, "产出过少");
+
+        let measured = measure_freq(&collected, sr);
+        let err = (measured - expected).abs() / expected;
+        assert!(
+            err < 0.01,
+            "+3 半音实测 {measured:.2}Hz 偏离期望 {expected:.2}Hz 达 {err:.4}"
+        );
+    }
+
+    #[test]
+    fn test_resampler_only_pitch_accuracy() {
+        let sr = 44100.0_f32;
+        let freq = 440.0_f32;
+        let semitones = 3.0_f32;
+        let expected = freq * 2.0f32.powf(semitones / 12.0);
+
+        let mut data: Vec<f32> = Vec::with_capacity((sr as usize) * 6 * 2);
+        for i in 0..(sr as usize) * 6 {
+            let s = (freq * (i as f32 / sr) * std::f32::consts::TAU).sin() * 0.5;
+            data.push(s);
+            data.push(s);
+        }
+        let sink = std::sync::Arc::new(std::sync::Mutex::new(data));
+        let inner = iterator_test_source(sink);
+
+        let mut proc = PitchRateProcessor::new(2, 44100);
+        proc.prepare(44100.0, 2);
+        let mut s = SoundEffectSettings::default();
+        let p = 100.0 * 2.0f32.powf(semitones / 12.0);
+        s.pitch_shift = p;
+        s.playback_rate = p;
+        s.preserves_pitch = true;
+        proc.update_params(&s);
+        assert!(!proc.stretcher.is_active(), "隔离条件失效");
+
+        let mut out = [0.0f32; 2];
+        let mut collected: Vec<f32> = Vec::new();
+        let mut src = inner;
+        while proc.fill(&mut src, &mut out) && collected.len() < 44100 * 6 {
+            collected.push(out[0]);
+            collected.push(out[1]);
+        }
+        let measured = measure_freq(&collected, sr);
+        let err = (measured - expected).abs() / expected;
+        assert!(
+            err < 0.01,
+            "纯重采样 +3 半音实测 {measured:.2}Hz 偏离期望 {expected:.2}Hz 达 {err:.4}"
+        );
+    }
+
+    fn measure_freq(collected: &[f32], sr: f32) -> f32 {
+        let begin = sr as usize;
+        let end = (3.0 * sr) as usize;
+        let mut crossings = 0usize;
+        let mut prev = collected[begin * 2];
+        for f in begin + 1..end {
+            let v = collected[f * 2];
+            if prev <= 0.0 && v > 0.0 {
+                crossings += 1;
             }
-            out.push(frame[0]);
+            prev = v;
         }
-        out
+        crossings as f32 / 2.0
     }
 
     #[test]
-    fn neutral_is_passthrough() {
-        // 原调原速：输出与输入完全一致（不含首帧瞬态不适用，直接逐样本一致）
-        let s = SoundEffectSettings {
-            playback_rate: 100.0,
-            pitch_shift: 100.0,
-            preserves_pitch: false,
-            ..Default::default()
-        };
-        let input = sine(4096);
-        let out = run(&s, 4096);
-        // OLA 不参与，应为逐帧直通
-        assert_eq!(out.len(), input.len());
-        for (a, b) in out.iter().zip(input.iter()) {
-            assert!((a - b).abs() < 1e-4, "passthrough mismatch {a} vs {b}");
+    fn test_cubic_kernel_pure() {
+        let sr = 44100.0_f64;
+        let freq = 440.0_f64;
+        let ratio = 2.0f64.powf(3.0 / 12.0);
+        let n = (sr * 3.0) as usize;
+        let src: Vec<f32> = (0..n)
+            .map(|i| (freq * i as f64 / sr * std::f64::consts::TAU).sin() as f32 * 0.5)
+            .collect();
+        let mut out: Vec<f32> = Vec::new();
+        let mut pos = 0.0_f64;
+        while pos + 3.0 < n as f64 - 1.0 {
+            let idx = pos.floor() as usize;
+            let t = (pos - idx as f64) as f32;
+            let t2 = t * t;
+            let t3 = t2 * t;
+            let s0 = src[idx];
+            let s1 = src[idx + 1];
+            let s2 = src[idx + 2];
+            let s3 = src[idx + 3];
+            let v = 0.5
+                * ((2.0 * s1)
+                    + (-s0 + s2) * t
+                    + (2.0 * s0 - 5.0 * s1 + 4.0 * s2 - s3) * t2
+                    + (-s0 + 3.0 * s1 - 3.0 * s2 + s3) * t3);
+            out.push(v);
+            pos += ratio;
+        }
+        let begin = (sr as usize).min(out.len() - 1);
+        let end = ((2.0 * sr) as usize).min(out.len());
+        let mut crossings = 0usize;
+        let mut prev = out[begin];
+        for i in begin + 1..end {
+            if prev <= 0.0 && out[i] > 0.0 {
+                crossings += 1;
+            }
+            prev = out[i];
+        }
+        let measured = crossings as f32;
+        let expected = (freq * ratio) as f32;
+        let err = (measured - expected).abs() / expected;
+        assert!(err < 0.01, "纯核实测 {measured:.2}Hz 期望 {expected:.2}Hz");
+    }
+
+    fn iterator_test_source(data: Arc<Mutex<Vec<f32>>>) -> TestSource {
+        TestSource { data, pos: 0 }
+    }
+
+    struct TestSource {
+        data: Arc<Mutex<Vec<f32>>>,
+        pos: usize,
+    }
+    impl Clone for TestSource {
+        fn clone(&self) -> Self {
+            TestSource {
+                data: self.data.clone(),
+                pos: self.pos,
+            }
         }
     }
-
-    #[test]
-    fn ola_speed_up_half_duration() {
-        // playback_rate=200（2 倍速，保调）→ 输出时长约为输入一半
-        let s = SoundEffectSettings {
-            playback_rate: 200.0,
-            pitch_shift: 100.0,
-            preserves_pitch: true,
-            ..Default::default()
-        };
-        let input_frames = SR; // 1 秒
-        let out = run(&s, input_frames);
-        let ratio = out.len() as f64 / input_frames as f64;
-        assert!((0.40..0.70).contains(&ratio), "speed-up ratio={ratio}");
+    impl Iterator for TestSource {
+        type Item = f32;
+        fn next(&mut self) -> Option<f32> {
+            let d = self.data.lock().unwrap();
+            if self.pos < d.len() {
+                let v = d[self.pos];
+                self.pos += 1;
+                Some(v)
+            } else {
+                None
+            }
+        }
     }
-
-    #[test]
-    fn ola_slow_down_double_duration() {
-        // playback_rate=50（0.5 倍速，保调）→ 输出时长约为输入 2 倍
-        let s = SoundEffectSettings {
-            playback_rate: 50.0,
-            pitch_shift: 100.0,
-            preserves_pitch: true,
-            ..Default::default()
-        };
-        let input_frames = SR; // 1 秒
-        let out = run(&s, input_frames);
-        let ratio = out.len() as f64 / input_frames as f64;
-        assert!((1.55..2.30).contains(&ratio), "slow-down ratio={ratio}");
+    impl std::fmt::Debug for TestSource {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("TestSource").finish()
+        }
     }
 }

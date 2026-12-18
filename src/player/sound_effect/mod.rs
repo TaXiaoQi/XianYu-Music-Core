@@ -14,7 +14,8 @@
 //! - `modulation`：调制类（抖音/颤音/音调漂移/镶边/相位/延迟）
 //! - `reverb`：混响（Freeverb 算法 8 梳状 + 4 全通 + FFT 卷积引擎，含 13 卷积/5 算法预设）
 //! - `spatial`：空间音效（3D/8D/36D 环绕 + 虚拟多声道）
-//! - `pitch`：变调变速（线性重采样 / 改 sample_rate）
+//! - `pitch`：变调变速（cubic 重采样 / 改 sample_rate；保音高变速走
+//!   `phase_vocoder` 相位声码器，自桌面端下沉，替代原 OLA 管线）
 //!
 //! 对外入口为 [`SoundEffectBlockProcessor`]：对一块交错 PCM 批量处理，
 //! 状态（混响/延迟/包络）在单次 `process_block` 调用内保持。
@@ -22,6 +23,7 @@
 pub mod channel; // 实现
 pub mod convolution; // 实现（FFT 卷积混响引擎，自桌面端下沉）
 pub mod dsp; // 实现
+pub mod phase_vocoder; // 实现（相位声码器变速，自桌面端下沉）
 pub mod dynamics; // 实现
 pub mod modulation; // 实现
 pub mod pitch; // 实现
