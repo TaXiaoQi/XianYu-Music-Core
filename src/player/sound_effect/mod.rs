@@ -12,7 +12,7 @@
 //! - `shaper`：波形整形（失真/激励器/次低音/比特粉碎/LoFi）
 //! - `dynamics`：动态类（噪声门/扩展器/压缩/多段/去齿音/限制器/AGC）
 //! - `modulation`：调制类（抖音/颤音/音调漂移/镶边/相位/延迟）
-//! - `reverb`：混响（Freeverb 算法，8 梳状 + 4 全通，每样本 O(1)，无 FFT/IR）
+//! - `reverb`：混响（Freeverb 算法 8 梳状 + 4 全通 + FFT 卷积引擎，含 13 卷积/5 算法预设）
 //! - `spatial`：空间音效（3D/8D/36D 环绕 + 虚拟多声道）
 //! - `pitch`：变调变速（线性重采样 / 改 sample_rate）
 //!
@@ -20,6 +20,7 @@
 //! 状态（混响/延迟/包络）在单次 `process_block` 调用内保持。
 
 pub mod channel; // 实现
+pub mod convolution; // 实现（FFT 卷积混响引擎，自桌面端下沉）
 pub mod dsp; // 实现
 pub mod dynamics; // 实现
 pub mod modulation; // 实现
@@ -550,7 +551,9 @@ impl SoundEffectSettings {
     }
 
     #[inline]
-    fn should_hard_bypass(&self) -> bool {
+    /// 硬旁路判定：开关关闭或没有任何可听处理时直接透传
+    /// （桌面端 SoundEffectSource 包装层也用它做提前短路）。
+    pub fn should_hard_bypass(&self) -> bool {
         self.bypass || !self.has_audible_processing()
     }
 }
