@@ -368,44 +368,45 @@ impl Equalizer {
     /// 处理一块交错 PCM，返回处理后的交错 PCM。
     /// 输入样本数应为 channels 的整数倍；直通时长度不变。
     pub fn process_block(&mut self, input: &[f32]) -> Vec<f32> {
-        let mut out = Vec::with_capacity(input.len());
-        for &sample in input {
-            // 每帧开头做非阻塞设置同步
-            if self.current_channel == 0 {
-                self.sync_settings_nonblocking();
+        input.iter().map(|&sample| self.process_sample(sample)).collect()
+    }
 
-                if self.is_ramping {
-                    self.step_parameter_smoothing();
-                    if !self.is_hard_bypassed {
-                        self.rebuild_filters();
-                    }
-                }
+    /// 逐样本处理（桌面端 rodio 包装层用）：与 process_block 共享同一状态机，
+    /// 帧边界由内部 current_channel 跟踪。
+    pub fn process_sample(&mut self, sample: f32) -> f32 {
+        // 每帧开头做非阻塞设置同步
+        if self.current_channel == 0 {
+            self.sync_settings_nonblocking();
 
-                if !self.is_ramping
-                    && (self.current_preamp - 1.0).abs() < 0.001
-                    && self.current_gains.iter().all(|g| g.abs() < 0.01)
-                {
-                    self.is_hard_bypassed = true;
+            if self.is_ramping {
+                self.step_parameter_smoothing();
+                if !self.is_hard_bypassed {
+                    self.rebuild_filters();
                 }
             }
 
-            // 硬旁路无损直通
-            if self.is_hard_bypassed {
-                self.advance_channel();
-                out.push(sample);
-                continue;
+            if !self.is_ramping
+                && (self.current_preamp - 1.0).abs() < 0.001
+                && self.current_gains.iter().all(|g| g.abs() < 0.01)
+            {
+                self.is_hard_bypassed = true;
             }
-
-            let preamped_sample = sample * self.current_preamp;
-            let mut val = preamped_sample;
-            let channel_idx = self.current_channel as usize;
-            for filter in &mut self.filters {
-                val = filter.process(val, channel_idx);
-            }
-            self.advance_channel();
-            out.push(val);
         }
-        out
+
+        // 硬旁路无损直通
+        if self.is_hard_bypassed {
+            self.advance_channel();
+            return sample;
+        }
+
+        let preamped_sample = sample * self.current_preamp;
+        let mut val = preamped_sample;
+        let channel_idx = self.current_channel as usize;
+        for filter in &mut self.filters {
+            val = filter.process(val, channel_idx);
+        }
+        self.advance_channel();
+        val
     }
 
     #[inline]
@@ -432,6 +433,8 @@ pub struct UserVolumeSource {
     current_frame: usize,
     is_ramping: bool,
     sample_rate: u32,
+    /// 帧内声道游标（逐样本 API 与块级 API 共享的帧边界跟踪）。
+    current_channel: u16,
 }
 
 #[inline]
@@ -450,6 +453,7 @@ impl UserVolumeSource {
             current_frame: 0,
             is_ramping: false,
             sample_rate,
+            current_channel: 0,
         }
     }
 
@@ -458,7 +462,17 @@ impl UserVolumeSource {
     pub fn process_block(&mut self, input: &mut [f32], channels: u16, volume: &AtomicU32) {
         let channels = channels.max(1) as usize;
         for frame in input.chunks_mut(channels) {
-            // 每帧开头（对齐桌面端 channel == 0 时机）采样目标音量并推进渐变
+            for sample in frame.iter_mut() {
+                *sample = self.process_sample(*sample, channels as u16, volume);
+            }
+        }
+    }
+
+    /// 逐样本应用音量（桌面端 rodio 包装层用）：帧边界按 channels 跟踪，
+    /// 与 process_block 共享同一渐变状态机。
+    pub fn process_sample(&mut self, sample: f32, channels: u16, volume: &AtomicU32) -> f32 {
+        // 帧首（对齐桌面端 channel == 0 时机）采样目标音量并推进渐变
+        if self.current_channel == 0 {
             let next_target = f32::from_bits(volume.load(Ordering::Relaxed)).clamp(0.0, 1.0);
             if (next_target - self.target_volume).abs() > 0.00001 {
                 self.target_volume = next_target;
@@ -480,11 +494,14 @@ impl UserVolumeSource {
                         self.ramp_from + (self.target_volume - self.ramp_from) * progress;
                 }
             }
-
-            for sample in frame.iter_mut() {
-                *sample *= self.current_volume;
-            }
         }
+
+        self.current_channel += 1;
+        if self.current_channel >= channels.max(1) {
+            self.current_channel = 0;
+        }
+
+        sample * self.current_volume
     }
 }
 
@@ -509,16 +526,21 @@ impl ClipGuardSource {
     /// 处理一块交错 PCM（原地限幅）。
     pub fn process_block(&mut self, input: &mut [f32]) {
         for sample in input.iter_mut() {
-            self.total_count += 1;
-            let ax = sample.abs();
-            if ax > self.max_seen {
-                self.max_seen = ax;
-            }
-            if ax > 1.0 {
-                self.clip_count += 1;
-            }
-            *sample = sample.clamp(-1.0, 1.0);
+            *sample = self.process_sample(*sample);
         }
+    }
+
+    /// 逐样本限幅（桌面端 rodio 包装层用）。
+    pub fn process_sample(&mut self, sample: f32) -> f32 {
+        self.total_count += 1;
+        let ax = sample.abs();
+        if ax > self.max_seen {
+            self.max_seen = ax;
+        }
+        if ax > 1.0 {
+            self.clip_count += 1;
+        }
+        sample.clamp(-1.0, 1.0)
     }
 
     /// 累计被限幅的样本数（诊断用）。
@@ -535,6 +557,27 @@ impl ClipGuardSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 极端增益请求下系数保持有限（桌面端 extreme_gain 测试随迁）。
+    #[test]
+    fn extreme_gain_request_keeps_coeffs_finite() {
+        let mut stage = BiquadFilter::new(1000.0, 44100.0, 1.0, 24.0, 2);
+        stage.calculate_coefficients(44100.0, 1.0, 24.0);
+        assert!(stage.b0.is_finite());
+        assert!(stage.a1.is_finite());
+    }
+
+    /// 频段越过奈奎斯特时系数保持有限（桌面端 band_beyond_nyquist 测试随迁）。
+    #[test]
+    fn band_beyond_nyquist_stays_finite() {
+        let mut stage = BiquadFilter::new(16000.0, 8000.0, 1.0, 6.0, 1);
+        stage.calculate_coefficients(8000.0, 1.0, 6.0);
+        assert!(stage.b0.is_finite());
+        assert!(stage.b1.is_finite());
+        assert!(stage.b2.is_finite());
+        assert!(stage.a1.is_finite());
+        assert!(stage.a2.is_finite());
+    }
 
     #[test]
     fn clip_guard_limits_out_of_range_samples() {
