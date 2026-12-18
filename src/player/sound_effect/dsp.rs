@@ -208,7 +208,8 @@ impl Biquad {
         self.passthrough = false;
     }
 
-    fn set_passthrough(&mut self) {
+    /// 置为纯直通（旁路滤波运算；桌面端 v4a 空气吸收带等运行期切换用）。
+    pub fn set_passthrough(&mut self) {
         self.b0 = 1.0;
         self.b1 = 0.0;
         self.b2 = 0.0;

@@ -127,6 +127,18 @@ pub trait BlockProducer {
     fn try_seek(&mut self, pos: Duration) -> Result<(), String>;
 }
 
+/// 装箱句柄本身也是块生产者：预拼接载荷经命令通道交接后直接套包装层
+/// （桌面端把 Box<dyn BlockProducer> 再交给 SkipDuration / 包装源时需要）。
+impl BlockProducer for Box<dyn BlockProducer + Send> {
+    fn produce(&mut self, max_samples: usize) -> Option<Vec<f32>> {
+        (**self).produce(max_samples)
+    }
+
+    fn try_seek(&mut self, pos: Duration) -> Result<(), String> {
+        (**self).try_seek(pos)
+    }
+}
+
 /// 预读取缓冲源。
 ///
 /// 构造时把 `producer` 移入后台线程，音频线程通过 [`next_block`](Self::next_block)

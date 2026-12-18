@@ -10,7 +10,6 @@
 //! 因为不做 look-ahead，静音段的前 `keep_ms` 会照常输出、之后才开始丢，
 //! 音频不会整体延后，MV 音画同步不受影响。
 
-use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -106,7 +105,12 @@ pub struct SilenceSkipProducer<P> {
     /// 恢复后剩余的淡入帧数。
     fade_in_left: usize,
     /// 上一轮截断后剩下的样本（保证每次输出不超过调用方要求）。
-    carry: VecDeque<f32>,
+    /// 复用同一块分配，配合 `carry_pos` 前缀偏移避免每次 produce 重建缓冲。
+    carry: Vec<f32>,
+    /// `carry` 中已消费掉的前缀长度。
+    carry_pos: usize,
+    /// 复用的输出暂存缓冲：仅在本次 produce 返回空（None）时归还复用。
+    out_scratch: Vec<f32>,
 }
 
 impl<P> SilenceSkipProducer<P>
@@ -122,7 +126,9 @@ where
             kept_frames: 0,
             dropping: false,
             fade_in_left: 0,
-            carry: VecDeque::new(),
+            carry: Vec::new(),
+            carry_pos: 0,
+            out_scratch: Vec::new(),
         }
     }
 
@@ -199,7 +205,14 @@ where
         let ch = self.channels.max(1);
         // 按整帧对齐，避免把一帧切成两半
         let want = ((max_samples / ch).max(1)) * ch;
-        let mut out: Vec<f32> = self.carry.drain(..).collect();
+        // 复用输出缓冲：空返回时归还 scratch；成功返回时缓冲交给调用方，下次按需重取。
+        let mut out = std::mem::take(&mut self.out_scratch);
+        out.clear();
+        if self.carry_pos < self.carry.len() {
+            out.extend_from_slice(&self.carry[self.carry_pos..]);
+            self.carry.clear();
+            self.carry_pos = 0;
+        }
         loop {
             if out.len() >= want {
                 break;
@@ -216,9 +229,13 @@ where
             // 不能返回空块（上层会把空块跳过并立刻再取，变成空转）
         }
         if out.len() > want {
-            self.carry.extend(out.drain(want..));
+            self.carry.clear();
+            self.carry_pos = 0;
+            self.carry.extend_from_slice(&out[want..]);
+            out.truncate(want);
         }
         if out.is_empty() {
+            self.out_scratch = out;
             None
         } else {
             Some(out)
@@ -229,6 +246,7 @@ where
         // 跳转后按新位置重新开始判定
         self.reset_segment_state();
         self.carry.clear();
+        self.carry_pos = 0;
         self.inner.try_seek(pos)
     }
 }
@@ -246,10 +264,11 @@ mod tests {
 
     impl FakeProducer {
         fn new(samples: Vec<f32>, block: usize) -> Self {
+            // 块大小对齐整帧：真实解码器的块契约就是帧对齐的
             Self {
                 samples,
                 idx: 0,
-                block,
+                block: (block / CH * CH).max(CH),
             }
         }
     }
@@ -279,7 +298,8 @@ mod tests {
                 0.0
             } else {
                 let t = i as f32 / RATE as f32;
-                (t * 440.0 * std::f32::consts::TAU).sin() * amp
+                // 相位偏移 π/2：避免首帧 sin(0)=0 被静音判定吃掉
+                (t * 440.0 * std::f32::consts::TAU + std::f32::consts::FRAC_PI_2).sin() * amp
             };
             for _ in 0..CH {
                 buf.push(v);
@@ -389,5 +409,28 @@ mod tests {
             n += b.len();
         }
         assert!(n > 0);
+    }
+
+    #[test]
+    fn runtime_toggle_takes_effect() {
+        let mut src = Vec::new();
+        push_seg(&mut src, true, 800, 0.0);
+        push_seg(&mut src, false, 200, 0.5);
+        let counter = Arc::new(AtomicU64::new(0));
+        let state = Arc::new(SkipSilenceState::new(false, -45.0, 300, counter.clone()));
+        let mut p = SilenceSkipProducer::new(FakeProducer::new(src, 64), CH as u16, RATE, state.clone());
+        state.apply(true, -45.0, 300);
+        let out = drain(&mut p);
+        assert_eq!(frames(&out), 500, "运行期打开后应开始压缩静音");
+    }
+
+    #[test]
+    fn normalize_params_clamps_bad_input() {
+        let (thr, keep) = normalize_skip_params(5.0, 0);
+        assert_eq!(thr, -45.0, "非负阈值应回退默认");
+        assert_eq!(keep, 500, "0 保留时长应回退默认");
+        let (thr2, keep2) = normalize_skip_params(-60.0, 99_999);
+        assert_eq!(thr2, -60.0);
+        assert_eq!(keep2, 10_000, "保留时长应封顶 10s");
     }
 }

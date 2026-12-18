@@ -1,6 +1,6 @@
 use rustfft::num_complex::Complex;
 use rustfft::{Fft, FftPlanner};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 const MIN_VISUALIZER_FREQUENCY_HZ: f32 = 40.0;
@@ -8,6 +8,9 @@ const MAX_VISUALIZER_FREQUENCY_HZ: f32 = 16_000.0;
 const CACHED_FFT_SIZE: usize = 2048;
 
 static FFT_2048: OnceLock<Arc<dyn Fft<f32>>> = OnceLock::new();
+
+/// 复用频谱分析用的复数缓冲，避免每次调用重新分配。
+static FFT_SCRATCH: OnceLock<Mutex<Vec<Complex<f32>>>> = OnceLock::new();
 
 fn plan_fft(sample_count: usize) -> Arc<dyn Fft<f32>> {
     if sample_count == CACHED_FFT_SIZE {
@@ -33,28 +36,33 @@ pub fn build_frequency_bands(samples: &[f32], sample_rate: u32, band_count: usiz
         return vec![0.0; band_count];
     }
 
-    let fft = plan_fft(samples.len());
-    let sample_len = samples.len() as f32;
-    let mut buffer: Vec<Complex<f32>> = samples
-        .iter()
-        .enumerate()
-        .map(|(index, sample)| {
-            let window = 0.5 - 0.5 * (std::f32::consts::TAU * index as f32 / sample_len).cos();
-            Complex::new(sample.clamp(-1.0, 1.0) * window, 0.0)
-        })
-        .collect();
-
-    fft.process(&mut buffer);
-
+    // 视觉频段上限只依赖采样率：提前短路可避免无效 FFT（输出与原实现一致）。
     let max_frequency = ((sample_rate as f32) * 0.5).min(MAX_VISUALIZER_FREQUENCY_HZ);
     if max_frequency <= MIN_VISUALIZER_FREQUENCY_HZ {
         return vec![0.0; band_count];
     }
 
+    let fft = plan_fft(samples.len());
+    let sample_len = samples.len() as f32;
+    // 复用全局复数缓冲：借出 → 填充 → 计算 → 归还，输出值与重新分配时完全一致。
+    let scratch_cell = FFT_SCRATCH.get_or_init(|| Mutex::new(Vec::new()));
+    let mut scratch_guard = scratch_cell.lock().ok();
+    let mut buffer: Vec<Complex<f32>> = match scratch_guard.as_mut() {
+        Some(guard) => std::mem::take(guard),
+        None => Vec::with_capacity(samples.len()),
+    };
+    buffer.clear();
+    buffer.extend(samples.iter().enumerate().map(|(index, sample)| {
+        let window = 0.5 - 0.5 * (std::f32::consts::TAU * index as f32 / sample_len).cos();
+        Complex::new(sample.clamp(-1.0, 1.0) * window, 0.0)
+    }));
+
+    fft.process(&mut buffer);
+
     let half_len = samples.len() / 2;
     let magnitude_scale = samples.len() as f32 * 0.25;
 
-    (0..band_count)
+    let bands = (0..band_count)
         .map(|band| {
             let start_ratio = band as f32 / band_count as f32;
             let end_ratio = (band + 1) as f32 / band_count as f32;
@@ -81,7 +89,13 @@ pub fn build_frequency_bands(samples: &[f32], sample_rate: u32, band_count: usiz
 
             peak.powf(0.55).min(1.0)
         })
-        .collect()
+        .collect();
+
+    // 归还复数缓冲供下次调用复用（若锁已中毒则任其丢弃）。
+    if let Some(mut guard) = scratch_guard {
+        *guard = buffer;
+    }
+    bands
 }
 
 // =========================================================================

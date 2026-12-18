@@ -31,6 +31,7 @@ fn int_of(v: &Value, key: &str) -> i64 {
 }
 
 /// 允许代理的操作（登录类操作留在客户端，不后端化）。
+/// `file_get`：桌面端 aliyun 的文件详情查询（自桌面副本收敛进白名单）。
 pub const OPS: &[&str] = &[
     "validate",
     "list_dir",
@@ -39,6 +40,7 @@ pub const OPS: &[&str] = &[
     "transfer_share",
     "direct_link",
     "share_direct_link",
+    "file_get",
 ];
 
 pub struct CloudReq {
