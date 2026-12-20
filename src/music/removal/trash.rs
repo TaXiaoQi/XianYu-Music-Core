@@ -1,3 +1,4 @@
+use crate::error::CoreError;
 // 应用内回收站：三端共用的目录布局、配额与恢复策略（纯 std::fs，无平台依赖）。
 //
 // 布局：`<trash_root>/<slot>/meta.json` + `<trash_root>/<slot>/<原文件名>`
@@ -93,8 +94,7 @@ pub fn move_in(trash_root: &Path, source: &Path) -> Result<TrashEntry, RemovalFa
     let target = slot_dir.join(&name);
     let moved = match fs::rename(source, &target) {
         Ok(()) => Ok(()),
-        Err(_) => fs::copy(source, &target)
-            .and_then(|_| fs::remove_file(source)),
+        Err(_) => fs::copy(source, &target).and_then(|_| fs::remove_file(source)),
     };
     if let Err(err) = moved {
         let _ = fs::remove_dir_all(&slot_dir);
@@ -126,7 +126,22 @@ pub fn move_in(trash_root: &Path, source: &Path) -> Result<TrashEntry, RemovalFa
     })
 }
 
+/// 槽位名只允许回收站根下的直接子目录名（挡住 `../`、分隔符、盘符等路径穿越）。
+fn valid_slot(slot: &str) -> bool {
+    !slot.is_empty()
+        && slot != "."
+        && slot != ".."
+        && !slot.contains("..")
+        && !slot.contains('/')
+        && !slot.contains('\\')
+        && !slot.contains(':')
+        && !slot.contains('\0')
+}
+
 fn read_entry(trash_root: &Path, slot: &str) -> Option<TrashEntry> {
+    if !valid_slot(slot) {
+        return None;
+    }
     let slot_dir = trash_root.join(slot);
     let raw = fs::read(slot_dir.join(META_NAME)).ok()?;
     let meta: TrashMeta = serde_json::from_slice(&raw).ok()?;
@@ -166,7 +181,7 @@ pub fn restore_from_trash(
     trash_root: &Path,
     slot: &str,
     target_override: Option<&str>,
-) -> Result<RestoreOutcome, String> {
+) -> Result<RestoreOutcome, CoreError> {
     let entry = read_entry(trash_root, slot).ok_or_else(|| format!("回收站条目不存在: {slot}"))?;
     let slot_dir = trash_root.join(slot);
     let stored = slot_dir.join(&entry.name);
@@ -193,11 +208,11 @@ pub fn restore_from_trash(
 pub fn purge_trash(trash_root: &Path, slots: &[String]) -> usize {
     let mut purged = 0;
     for slot in slots {
-        let slot_dir = trash_root.join(slot);
         // 只允许删回收站根下的直接子目录，挡住传入 ../ 之类
-        if slot.contains("..") || slot.contains('/') || slot.contains('\\') {
+        if !valid_slot(slot) {
             continue;
         }
+        let slot_dir = trash_root.join(slot);
         if slot_dir.is_dir() && fs::remove_dir_all(&slot_dir).is_ok() {
             purged += 1;
         }
@@ -213,7 +228,7 @@ pub fn trash_usage(trash_root: &Path) -> (usize, u64) {
 }
 
 /// 按默认配额收敛（30 天 / 200 条 / 500MB）
-pub fn enforce_quota(trash_root: &Path) -> Result<QuotaReport, String> {
+pub fn enforce_quota(trash_root: &Path) -> Result<QuotaReport, CoreError> {
     enforce_quota_with_limits(
         trash_root,
         TRASH_MAX_ENTRIES,
@@ -229,7 +244,7 @@ pub fn enforce_quota_with_limits(
     max_entries: usize,
     max_bytes: u64,
     max_age_days: u32,
-) -> Result<QuotaReport, String> {
+) -> Result<QuotaReport, CoreError> {
     let mut entries = list_trash(trash_root);
     let cutoff = now_ms() - (max_age_days as i64) * 24 * 60 * 60 * 1000;
     let expired: Vec<String> = entries
@@ -248,7 +263,7 @@ pub fn enforce_quota_with_limits(
         if count <= max_entries && total <= max_bytes {
             break;
         }
-        if purge_trash(trash_root, &[entry.slot.clone()]) > 0 {
+        if purge_trash(trash_root, std::slice::from_ref(&entry.slot)) > 0 {
             purged += 1;
             count -= 1;
             total = total.saturating_sub(entry.size);

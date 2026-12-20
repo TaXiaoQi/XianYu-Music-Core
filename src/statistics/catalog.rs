@@ -1,4 +1,5 @@
 use super::*;
+use crate::error::CoreError;
 
 // =====================================================
 // 播放历史与行为统计
@@ -274,7 +275,7 @@ pub fn sort_song_view_rows(rows: &mut [SongViewRow], sort_mode: &SongPathSortMod
 pub fn load_song_catalog_row(
     conn: &rusqlite::Connection,
     normalized_path: &str,
-) -> Result<Option<SongCatalogRow>, String> {
+) -> Result<Option<SongCatalogRow>, CoreError> {
     conn.query_row(
         "SELECT path, artist, artist_names, effective_artist_names, album, album_artist, album_key
          FROM songs
@@ -293,13 +294,13 @@ pub fn load_song_catalog_row(
         },
     )
     .optional()
-    .map_err(|e| e.to_string())
+    .map_err(CoreError::from)
 }
 
 pub fn load_song_view_row(
     conn: &rusqlite::Connection,
     normalized_path: &str,
-) -> Result<Option<SongViewRow>, String> {
+) -> Result<Option<SongViewRow>, CoreError> {
     conn.query_row(
         "SELECT path, title, artist, artist_names, effective_artist_names, album, album_artist, album_key, added_at, file_modified_at
          FROM songs
@@ -321,7 +322,7 @@ pub fn load_song_view_row(
         },
     )
     .optional()
-    .map_err(|e| e.to_string())
+    .map_err(CoreError::from)
 }
 
 pub fn lookup_song_id(conn: &rusqlite::Connection, normalized_path: &str) -> Option<i64> {
@@ -335,7 +336,7 @@ pub fn lookup_song_id(conn: &rusqlite::Connection, normalized_path: &str) -> Opt
 
 pub fn build_library_match_index(
     conn: &rusqlite::Connection,
-) -> Result<LibraryMatchIndex, String> {
+) -> Result<LibraryMatchIndex, CoreError> {
     let mut stmt = conn
         .prepare("SELECT path, title, artist, album, duration, track_number FROM songs")
         .map_err(|e| e.to_string())?;
@@ -413,7 +414,7 @@ pub fn match_song_identity(
         .or_else(|| select_unique_candidate(&index.weak_title, &weak_title_identity_key(identity)))
 }
 
-pub fn rebuild_statistics_aggregates(conn: &rusqlite::Connection) -> Result<(), String> {
+pub fn rebuild_statistics_aggregates(conn: &rusqlite::Connection) -> Result<(), CoreError> {
     clear_aggregate_statistics(conn)?;
 
     {
@@ -478,7 +479,7 @@ pub fn rebuild_statistics_aggregates(conn: &rusqlite::Connection) -> Result<(), 
     Ok(())
 }
 
-pub fn ensure_statistics_aggregates(conn: &rusqlite::Connection) -> Result<(), String> {
+pub fn ensure_statistics_aggregates(conn: &rusqlite::Connection) -> Result<(), CoreError> {
     if get_statistics_meta(conn, "aggregates_backfilled")?
         .as_deref()
         .is_some_and(|value| value == "1")
@@ -489,25 +490,25 @@ pub fn ensure_statistics_aggregates(conn: &rusqlite::Connection) -> Result<(), S
     rebuild_statistics_aggregates(conn)
 }
 
-pub fn load_portable_export(file_path: &str) -> Result<PortableStatisticsExport, String> {
+pub fn load_portable_export(file_path: &str) -> Result<PortableStatisticsExport, CoreError> {
     let raw = fs::read_to_string(file_path).map_err(|e| e.to_string())?;
     let export: PortableStatisticsExport =
         serde_json::from_str(&raw).map_err(|_| "文件格式不正确或已损坏".to_string())?;
 
     if export.format != "xianyu-stats" {
-        return Err("文件格式不正确或已损坏".to_string());
+        return Err(CoreError::from("文件格式不正确或已损坏".to_string()));
     }
 
     if export.version > SUPPORTED_STATS_VERSION {
-        return Err("该统计文件版本过新，当前版本暂不支持".to_string());
+        return Err(CoreError::from(
+            "该统计文件版本过新，当前版本暂不支持".to_string(),
+        ));
     }
 
     Ok(export)
 }
 
-pub fn query_global_stats(
-    conn: &rusqlite::Connection,
-) -> Result<PortableGlobalStats, String> {
+pub fn query_global_stats(conn: &rusqlite::Connection) -> Result<PortableGlobalStats, CoreError> {
     let stats = conn
         .query_row(
             "SELECT total_play_count, total_play_time_ms, first_played_at, last_played_at
@@ -537,7 +538,7 @@ pub fn query_global_stats(
 
 pub fn query_song_stats(
     conn: &rusqlite::Connection,
-) -> Result<Vec<PortableSongStatsEntry>, String> {
+) -> Result<Vec<PortableSongStatsEntry>, CoreError> {
     let mut stmt = conn
         .prepare(
             "SELECT title, artist, album, duration_ms, track_number,
@@ -574,7 +575,7 @@ pub fn query_song_stats(
 
 pub fn query_daily_stats(
     conn: &rusqlite::Connection,
-) -> Result<Vec<PortableDailyStats>, String> {
+) -> Result<Vec<PortableDailyStats>, CoreError> {
     let mut stmt = conn
         .prepare(
             "SELECT date, play_count, play_time_ms, unique_songs, unique_artists
@@ -600,7 +601,7 @@ pub fn query_daily_stats(
 
 pub fn query_hourly_stats(
     conn: &rusqlite::Connection,
-) -> Result<Vec<PortableHourlyStats>, String> {
+) -> Result<Vec<PortableHourlyStats>, CoreError> {
     let mut buckets = vec![
         PortableHourlyStats {
             hour: 0,
@@ -640,7 +641,7 @@ pub fn query_hourly_stats(
 
 pub fn query_recent_plays(
     conn: &rusqlite::Connection,
-) -> Result<Vec<PortableRecentPlay>, String> {
+) -> Result<Vec<PortableRecentPlay>, CoreError> {
     let mut stmt = conn
         .prepare(
             "SELECT played_at, title, artist, album, duration_ms, listened_ms, is_full_play, is_skip

@@ -376,7 +376,11 @@ mod tests {
 
     #[test]
     fn desktop_platforms_are_direct_and_full() {
-        for platform in [HostPlatform::Windows, HostPlatform::Linux, HostPlatform::MacOs] {
+        for platform in [
+            HostPlatform::Windows,
+            HostPlatform::Linux,
+            HostPlatform::MacOs,
+        ] {
             let caps = caps_for(platform);
             assert_eq!(caps.folder_access, FolderAccessMode::DirectPath);
             assert_eq!(caps.scan_strategy, ScanStrategy::RecursiveWalk);
@@ -400,7 +404,10 @@ mod tests {
             assert!(!caps.can_delete_original);
             assert_eq!(caps.removal_support, RemovalSupport::RecordOnly);
             assert!(!shows_delete_file_entry(&caps));
-            assert!(caps.sort_modes.iter().all(|m| WATCH_SORT_MODES.contains(&m.as_str())));
+            assert!(caps
+                .sort_modes
+                .iter()
+                .all(|m| WATCH_SORT_MODES.contains(&m.as_str())));
         }
     }
 
@@ -417,7 +424,10 @@ mod tests {
             let caps = caps_for(platform);
             assert_eq!(caps.sort_modes.len(), COMMON_SORT_MODES.len());
             for mode in COMMON_SORT_MODES {
-                assert!(caps.sort_modes.iter().any(|m| m == mode), "{platform:?} 缺排序键 {mode}");
+                assert!(
+                    caps.sort_modes.iter().any(|m| m == mode),
+                    "{platform:?} 缺排序键 {mode}"
+                );
             }
         }
     }
@@ -451,7 +461,11 @@ mod tests {
         assert!(supports_public_dir_export(&harmony));
 
         // 桌面三端：直读路径，无沙盒概念
-        for platform in [HostPlatform::Windows, HostPlatform::Linux, HostPlatform::MacOs] {
+        for platform in [
+            HostPlatform::Windows,
+            HostPlatform::Linux,
+            HostPlatform::MacOs,
+        ] {
             let caps = caps_for(platform);
             assert!(supports_direct_scan(&caps));
             assert!(!uses_sandbox_library(&caps));

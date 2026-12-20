@@ -1,6 +1,7 @@
 //! 网易云（wy）歌词抓取：eapi 加密与 yrc/krc 逐字歌词解析。
 
 use super::*;
+use crate::error::CoreError;
 use base64::Engine;
 use regex::Regex;
 use std::sync::OnceLock;
@@ -14,7 +15,7 @@ static WY_FIX_ROMA_TRAIL_RE: OnceLock<Regex> = OnceLock::new();
 
 const WY_EAPI_KEY: &[u8] = b"e82ckenh8dichen8";
 
-fn wy_eapi_encrypt(url: &str, data: &str) -> Result<String, String> {
+fn wy_eapi_encrypt(url: &str, data: &str) -> Result<String, CoreError> {
     use aes::cipher::{generic_array::GenericArray, BlockEncrypt, KeyInit};
     let message = format!("nobody{}use{}md5forencrypt", url, data);
     let digest = md5::compute(message.as_bytes());
@@ -33,7 +34,7 @@ fn wy_eapi_encrypt(url: &str, data: &str) -> Result<String, String> {
 
     let mut encrypted = Vec::new();
     for chunk in padded.chunks(16) {
-        let mut block = GenericArray::from_slice(chunk).clone();
+        let mut block = *GenericArray::from_slice(chunk);
         cipher.encrypt_block(&mut block);
         encrypted.extend_from_slice(&block);
     }
@@ -341,7 +342,7 @@ async fn wy_eapi_post(
     eapi_path: &str,
     data: serde_json::Value,
     extra_headers: &[(&str, &str)],
-) -> Result<Option<serde_json::Value>, String> {
+) -> Result<Option<serde_json::Value>, CoreError> {
     let data_str = serde_json::to_string(&data).unwrap_or_default();
     let params = wy_eapi_encrypt(eapi_path, &data_str)?;
     let api_url = format!("https://interface3.music.163.com{}", eapi_path);
@@ -399,7 +400,7 @@ async fn wyy_get_karaoke(song_id: &str) -> String {
     let api_url = "https://interface3.music.163.com/api/song/lyric/v1";
     let body = format!("params={}", params);
     let resp = http_fetch_text(
-        &api_url,
+        api_url,
         "POST",
         &[
             ("User-Agent", "Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Safari/537.36 Chrome/91.0.4472.164 NeteaseMusicDesktop/2.10.2.200154"),
@@ -427,7 +428,7 @@ async fn wyy_get_karaoke(song_id: &str) -> String {
     String::new()
 }
 
-async fn fetch_wy_legacy_lyric(song_id: &str) -> Result<Option<LyricResult>, String> {
+async fn fetch_wy_legacy_lyric(song_id: &str) -> Result<Option<LyricResult>, CoreError> {
     let url = format!(
         "https://music.163.com/api/song/lyric?id={}&lv=-1&kv=-1&tv=-1&rv=-1",
         urlencoding::encode(song_id)
@@ -507,7 +508,7 @@ fn collect_wy_song_ids(song_info: &LyricSongInfo) -> Vec<String> {
     ids
 }
 
-pub async fn fetch_wy_lyric_by_id(song_id: &str) -> Result<Option<LyricResult>, String> {
+pub async fn fetch_wy_lyric_by_id(song_id: &str) -> Result<Option<LyricResult>, CoreError> {
     let song_id_value = song_id
         .parse::<i64>()
         .map(serde_json::Value::from)
@@ -582,9 +583,7 @@ pub async fn fetch_wy_lyric_by_id(song_id: &str) -> Result<Option<LyricResult>, 
     }))
 }
 
-pub async fn fetch_wy_lyric(
-    song_info: &LyricSongInfo,
-) -> Result<Option<LyricResult>, String> {
+pub async fn fetch_wy_lyric(song_info: &LyricSongInfo) -> Result<Option<LyricResult>, CoreError> {
     let ids = collect_wy_song_ids(song_info);
     if ids.is_empty() {
         return Ok(None);
@@ -596,7 +595,7 @@ pub async fn fetch_wy_lyric(
             Ok(Some(result)) => return Ok(Some(result)),
             Ok(None) => {}
             Err(error) => {
-                last_error = Some(error);
+                last_error = Some(String::from(error));
             }
         }
     }

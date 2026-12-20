@@ -31,9 +31,8 @@ fn now_millis() -> u64 {
         .min(u128::from(u64::MAX)) as u64
 }
 
-#[derive(Clone)] // 实现
+#[derive(Clone)]
 pub struct ScanProgressReporter {
-    // 实现
     sink: Option<Arc<dyn ScanProgressSink>>,
     folder_path: String,
     folder_index: usize,
@@ -113,7 +112,7 @@ impl ScanProgressReporter {
         let last = self.last_emit_ms.load(Ordering::Relaxed);
         let should_emit = processed == total
             || processed == 1
-            || processed % 25 == 0
+            || processed.is_multiple_of(25)
             || now.saturating_sub(last) >= PROGRESS_EMIT_INTERVAL_MS;
 
         if should_emit {

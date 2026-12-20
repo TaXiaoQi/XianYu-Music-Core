@@ -1,6 +1,7 @@
 //! 酷我（kw）推荐歌单：getTagList 标签 + 三分支分页（标签推荐/专区展平/热门推荐）。
 
 use super::*;
+use crate::error::CoreError;
 
 const PAGE_SIZE: u64 = 20;
 const KW_AUTH: &str = "loginUid=0&loginSid=0&appUid=76039576";
@@ -9,7 +10,7 @@ fn kw_tag_list_url() -> &'static str {
     "http://wapi.kuwo.cn/api/pc/classify/playlist/getTagList?cmd=rcm_keyword_playlist&user=0&prod=kwplayer_pc_9.0.5.0&vipver=9.0.5.0&source=kwplayer_pc_9.0.5.0&loginUid=0&loginSid=0&appUid=76039576"
 }
 
-pub async fn kw_tags() -> Result<LxRecommendTagsResult, String> {
+pub async fn kw_tags() -> Result<LxRecommendTagsResult, CoreError> {
     let data = tokio::time::timeout(
         Duration::from_secs(6),
         http_get_json(kw_tag_list_url(), &[]),
@@ -82,7 +83,7 @@ pub async fn kw_sheets_by_tag(
     tag_id: &str,
     digest: &str,
     page: u32,
-) -> Result<LxRecommendSheetsResult, String> {
+) -> Result<LxRecommendSheetsResult, CoreError> {
     let pn = page.saturating_sub(1);
     // digest=10000 → 标签推荐；其他 digest → 运营专区（单请求展平）；
     // 无 id → 热门推荐。与插件三分支一致，pn 均从 0 计。

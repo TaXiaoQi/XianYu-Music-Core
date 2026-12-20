@@ -1,6 +1,7 @@
 //! Never truncate a source audio file while editing tags. FLAC audio is copied
 //! with bounded memory; other formats are edited by Lofty on a private copy.
 use super::*;
+use crate::error::CoreError;
 use lofty::config::WriteOptions;
 use lofty::file::AudioFile;
 use lofty::ogg::VorbisComments;
@@ -18,8 +19,8 @@ const MAX_BLOCK: usize = 0xff_ffff;
 
 pub fn edit_tags(
     path: &Path,
-    edit: impl FnOnce(&mut TaggedFile) -> Result<(), String>,
-) -> Result<(), String> {
+    edit: impl FnOnce(&mut TaggedFile) -> Result<(), CoreError>,
+) -> Result<(), CoreError> {
     let _guard = TAG_WRITE_LOCK
         .lock()
         .map_err(|_| "Tag writer lock poisoned")?;
@@ -27,7 +28,9 @@ pub fn edit_tags(
     let path = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
     let mut tagged = read_tagged_file_from_path(&path).map_err(|e| e.to_string())?;
     edit(&mut tagged)?;
-    commit(&path, &tagged).map_err(|e| format!("Tag transaction failed: {e}"))
+    commit(&path, &tagged)
+        .map_err(|e| format!("Tag transaction failed: {e}"))
+        .map_err(CoreError::from)
 }
 
 fn invalid(message: &str) -> io::Error {

@@ -1,4 +1,4 @@
-﻿//! 插件 HTTP 桥 —— QuickJS 侧所有网络请求的统一出口
+//! 插件 HTTP 桥 —— QuickJS 侧所有网络请求的统一出口
 //!
 //! 语义对齐原链路（worker tauriAdapter → plugin_http_request）：
 //!   - 请求前按 URL 域名注入已存 Cookie（headers 已带 Cookie 则跳过）
@@ -9,6 +9,7 @@
 //!   - timeout_ms = 0 → 默认 30s；follow < 0 → 默认跟随 10 次重定向，0 → 不跟随
 
 use super::store::PluginStore;
+use crate::error::HostError;
 use base64::{engine::general_purpose, Engine as _};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -20,6 +21,8 @@ const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/
 const MAX_BODY_SIZE: usize = 50 * 1024 * 1024;
 const DEFAULT_TIMEOUT_SECS: u64 = 30;
 const DEFAULT_REDIRECT_LIMIT: usize = 10;
+/// 单个请求允许的最大重定向次数（对调用方传入的 follow 做上限夹紧）。
+const MAX_REDIRECT_LIMIT: usize = 20;
 
 /// 确定性 TLS 失败负缓存窗口：证书握手失败在设备上对该端点是确定性的
 /// （插件的重试也不会成功），窗口内直接返回缓存错误，避免重试风暴
@@ -104,7 +107,7 @@ impl HttpBridge {
     /// 命中证书失败冷却窗口则返回缓存的错误文本（本次请求直接短路）
     fn cert_failure_cached(&self, url: &str) -> Option<String> {
         let key = cert_endpoint_key(url)?;
-        let mut map = self.cert_failures.lock().unwrap();
+        let mut map = self.cert_failures.lock().unwrap_or_else(|e| e.into_inner());
         map.retain(|_, (until, _)| *until > Instant::now());
         let (until, err) = map.get(&key)?;
         if Instant::now() >= *until {
@@ -120,15 +123,15 @@ impl HttpBridge {
             return;
         };
         let until = Instant::now() + Duration::from_secs(CERT_FAIL_COOLDOWN_SECS);
-        let mut map = self.cert_failures.lock().unwrap();
+        let mut map = self.cert_failures.lock().unwrap_or_else(|e| e.into_inner());
         map.retain(|_, (u, _)| *u > Instant::now());
         map.entry(key)
             .or_insert_with(|| (until, err_text.to_string()));
     }
 
-    fn client_for(&self, redirect_limit: usize) -> Result<reqwest::Client, String> {
+    fn client_for(&self, redirect_limit: usize) -> Result<reqwest::Client, HostError> {
         {
-            let clients = self.clients.lock().unwrap();
+            let clients = self.clients.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(client) = clients.get(&redirect_limit) {
                 return Ok(client.clone());
             }
@@ -136,8 +139,11 @@ impl HttpBridge {
         let policy = if redirect_limit == 0 {
             reqwest::redirect::Policy::none()
         } else {
-            // 跟随重定向，但每个跳转目标都需通过 SSRF 校验
-            crate::ssrf::ssrf_redirect_policy()
+            // 跟随重定向，显式上限 + 每个跳转目标都需通过 SSRF 校验
+            crate::ssrf::limited_redirect_policy(
+                redirect_limit,
+                crate::ssrf::redirect_target_allowed,
+            )
         };
         let client = reqwest::Client::builder()
             .redirect(policy)
@@ -148,7 +154,8 @@ impl HttpBridge {
             .user_agent(USER_AGENT)
             .build()
             .map_err(|e| e.to_string())?;
-        let mut clients = self.clients.lock().unwrap();
+        let mut clients = self.clients.lock().unwrap_or_else(|e| e.into_inner());
+        // HashMap::entry 仍可能因并发插入覆盖；用 entry 保持已有连接池。
         Ok(clients.entry(redirect_limit).or_insert(client).clone())
     }
 
@@ -173,7 +180,7 @@ impl HttpBridge {
                 headers: HashMap::new(),
                 body: None,
                 body_base64: None,
-                error: Some(err),
+                error: Some(String::from(err)),
             },
         }
     }
@@ -187,19 +194,21 @@ impl HttpBridge {
         timeout_ms: u64,
         follow: i64,
         want_binary: bool,
-    ) -> Result<HttpBridgeResponse, String> {
+    ) -> Result<HttpBridgeResponse, HostError> {
         let method = reqwest::Method::from_bytes(method.trim().to_uppercase().as_bytes())
             .map_err(|e| e.to_string())?;
+        // follow 上限夹在合理范围内：既避免无限重定向，也避免客户端缓存按任意
+        // follow 值无限建连接池（clients: HashMap<usize, Client>）。
         let redirect_limit = if follow < 0 {
             DEFAULT_REDIRECT_LIMIT
         } else {
-            follow as usize
+            (follow as usize).min(MAX_REDIRECT_LIMIT)
         };
         let client = self.client_for(redirect_limit)?;
 
         // 确定性 TLS 失败熔断：冷却窗口内不再重复握手，直接短路
         if let Some(cached_err) = self.cert_failure_cached(url) {
-            return Err(cached_err);
+            return Err(HostError::from(cached_err));
         }
 
         // SSRF 防护：插件请求只允许公网 http/https 目标，拒绝内网/回环/云元数据等
@@ -252,14 +261,14 @@ impl HttpBridge {
             Ok(r) => r,
             Err(e) => {
                 if fake_ip_target {
-                    return Err("连接失败：该域名被本机代理以 fake-ip 方式接管，但当前应用未走代理隧道（可能被分应用排除）。请在代理软件中将本应用加入代理名单，或将该域名设为直连/加入 fake-ip-filter".to_string());
+                    return Err(HostError::from("连接失败：该域名被本机代理以 fake-ip 方式接管，但当前应用未走代理隧道（可能被分应用排除）。请在代理软件中将本应用加入代理名单，或将该域名设为直连/加入 fake-ip-filter".to_string()));
                 }
                 let err_text = format_request_error(e);
                 // 证书握手失败是确定性的：记录负缓存，让插件随后的重试瞬间短路
                 if is_cert_failure(&err_text) {
                     self.remember_cert_failure(url, &err_text);
                 }
-                return Err(err_text);
+                return Err(HostError::from(err_text));
             }
         };
         let status = response.status().as_u16();
@@ -275,20 +284,23 @@ impl HttpBridge {
             response_headers.insert(key.as_str().to_string(), value_str.to_string());
         }
         if !set_cookies.is_empty() {
-            self.store.capture_set_cookies(url, &set_cookies);
+            self.store.capture_set_cookies(&final_url, &set_cookies);
         }
 
         let mut buf: Vec<u8> = Vec::with_capacity(4096);
         loop {
             match response.chunk().await {
                 Ok(Some(chunk)) => {
-                    if buf.len() + chunk.len() > MAX_BODY_SIZE {
-                        break;
+                    if buf.len().saturating_add(chunk.len()) > MAX_BODY_SIZE {
+                        return Err(HostError::from(format!(
+                            "响应体超过大小上限（{} 字节）",
+                            MAX_BODY_SIZE
+                        )));
                     }
                     buf.extend_from_slice(&chunk);
                 }
                 Ok(None) => break,
-                Err(e) => return Err(format_request_error(e)),
+                Err(e) => return Err(HostError::from(format_request_error(e))),
             }
         }
 
@@ -304,7 +316,7 @@ impl HttpBridge {
         let send_ms = t_send.elapsed().as_millis();
         let total_ms = t_validate.elapsed().as_millis();
         if send_ms >= 1500 || validate_ms >= 1500 {
-            eprintln!(
+            log::warn!(
                 "[httpprobe] {method} {url} validate={validate_ms}ms send={send_ms}ms total={total_ms}ms status={status}"
             );
         }

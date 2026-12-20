@@ -1,5 +1,6 @@
 use super::now_seconds;
 use super::types::{RemoteFileEntry, RemoteSource, RemoteSourceCredentials, RemoteSourceInput};
+use crate::error::CoreError;
 use rusqlite::{params, OptionalExtension};
 use std::sync::OnceLock;
 use uuid::Uuid;
@@ -10,7 +11,7 @@ use uuid::Uuid;
 /// 不迁移到系统钥匙串，避免引入平台敏感依赖。
 pub trait SecretStore: Send + Sync {
     fn read(&self, source_id: &str) -> Option<String>;
-    fn write(&self, source_id: &str, password: &str) -> Result<(), String>;
+    fn write(&self, source_id: &str, password: &str) -> Result<(), CoreError>;
     fn delete(&self, source_id: &str);
 
     /// 真实凭据管理器应返回 `true`：写入校验失败时拒绝保存音源，
@@ -33,7 +34,7 @@ impl SecretStore for NoopSecretStore {
     fn read(&self, _source_id: &str) -> Option<String> {
         None
     }
-    fn write(&self, _source_id: &str, _password: &str) -> Result<(), String> {
+    fn write(&self, _source_id: &str, _password: &str) -> Result<(), CoreError> {
         Ok(())
     }
     fn delete(&self, _source_id: &str) {}
@@ -53,7 +54,7 @@ fn read_password_from_store(source_id: &str) -> Option<String> {
         .filter(|password| !password.is_empty())
 }
 
-fn write_password_to_store(source_id: &str, password: &str) -> Result<(), String> {
+fn write_password_to_store(source_id: &str, password: &str) -> Result<(), CoreError> {
     if password.is_empty() {
         return Ok(());
     }
@@ -70,7 +71,7 @@ fn delete_password_from_store(source_id: &str) {
 }
 
 fn attach_store_password(mut source: RemoteSourceCredentials) -> RemoteSourceCredentials {
-    if source.password.as_deref().map_or(true, |p| p.is_empty()) {
+    if source.password.as_deref().is_none_or(|p| p.is_empty()) {
         source.password = read_password_from_store(&source.id);
     }
     source
@@ -108,7 +109,7 @@ pub fn remote_path_from_uri(uri: &str) -> Option<(String, String)> {
     Some((source_id.to_string(), format!("/{path}")))
 }
 
-pub fn list_sources(conn: &rusqlite::Connection) -> Result<Vec<RemoteSource>, String> {
+pub fn list_sources(conn: &rusqlite::Connection) -> Result<Vec<RemoteSource>, CoreError> {
     let mut stmt = conn
         .prepare(
             "SELECT id, name, provider, base_url, username, password, root_path, enabled,
@@ -145,8 +146,7 @@ pub fn get_source(
     // get_source
     conn: &rusqlite::Connection,
     source_id: &str,
-) -> Result<RemoteSourceCredentials, String> {
-    // 实现
+) -> Result<RemoteSourceCredentials, CoreError> {
     let source = conn
         .query_row(
             "SELECT id, name, provider, base_url, username, password, root_path, enabled,
@@ -212,10 +212,9 @@ pub fn save_source(
     // save_source
     conn: &rusqlite::Connection,
     input: RemoteSourceInput,
-) -> Result<RemoteSource, String> {
-    // 实现
+) -> Result<RemoteSource, CoreError> {
     if input.provider != "webdav" {
-        return Err("第一版仅支持 WebDAV".to_string());
+        return Err(CoreError::from("第一版仅支持 WebDAV".to_string()));
     }
 
     let now = now_seconds();
@@ -224,7 +223,7 @@ pub fn save_source(
     let name = input.name.trim();
     let base_url = input.base_url.trim().trim_end_matches('/');
     if name.is_empty() || base_url.is_empty() {
-        return Err("名称和服务器地址不能为空".to_string());
+        return Err(CoreError::from("名称和服务器地址不能为空".to_string()));
     }
 
     let existing = get_source(conn, &id).ok();
@@ -236,7 +235,9 @@ pub fn save_source(
         Some(password) if write_password_to_store_verified(&id, password) => None,
         // 真实凭据管理器写入失败：拒绝保存，绝不把密码明文落库。
         Some(_) if secret_store().requires_verified_write() => {
-            return Err("系统凭据管理器不可用，无法安全保存密码".to_string());
+            return Err(CoreError::from(
+                "系统凭据管理器不可用，无法安全保存密码".to_string(),
+            ));
         }
         // Noop 存储（移动端）：密码保留在数据库字段。
         Some(password) => Some(password.to_string()),
@@ -278,8 +279,7 @@ pub fn remove_source(
     // remove_source
     conn: &mut rusqlite::Connection,
     source_id: &str,
-) -> Result<(), String> {
-    // 实现
+) -> Result<(), CoreError> {
     let tx = conn.transaction().map_err(|error| error.to_string())?;
     tx.execute("DELETE FROM songs WHERE remote_source_id = ?1", [source_id])
         .map_err(|error| error.to_string())?;
@@ -292,7 +292,9 @@ pub fn remove_source(
         [],
     )
     .ok();
-    tx.commit().map_err(|error| error.to_string())
+    tx.commit()
+        .map_err(|error| error.to_string())
+        .map_err(CoreError::from)
 }
 
 pub fn replace_remote_files(
@@ -300,8 +302,7 @@ pub fn replace_remote_files(
     conn: &mut rusqlite::Connection,
     source_id: &str,
     files: &[RemoteFileEntry],
-) -> Result<(), String> {
-    // 实现
+) -> Result<(), CoreError> {
     let now = now_seconds();
     let tx = conn.transaction().map_err(|error| error.to_string())?;
     tx.execute("DELETE FROM remote_files WHERE source_id = ?1", [source_id])
@@ -330,7 +331,9 @@ pub fn replace_remote_files(
             .map_err(|error| error.to_string())?;
         }
     }
-    tx.commit().map_err(|error| error.to_string())
+    tx.commit()
+        .map_err(|error| error.to_string())
+        .map_err(CoreError::from)
 }
 
 pub fn update_sync_status(
@@ -338,8 +341,7 @@ pub fn update_sync_status(
     conn: &rusqlite::Connection,
     source_id: &str,
     error: Option<&str>,
-) -> Result<(), String> {
-    // 实现
+) -> Result<(), CoreError> {
     conn.execute(
         "UPDATE remote_sources
          SET last_sync_at = ?1, last_sync_error = ?2, updated_at = ?1 
@@ -355,8 +357,7 @@ pub fn update_song_cache_path(
     conn: &rusqlite::Connection,
     remote_uri: &str,
     cache_path: &str,
-) -> Result<(), String> {
-    // 实现
+) -> Result<(), CoreError> {
     conn.execute(
         "UPDATE songs SET cache_path = ?1 WHERE path = ?2",
         params![cache_path, remote_uri],
@@ -369,8 +370,7 @@ pub fn get_song_cache_path(
     // get_song_cache_path
     conn: &rusqlite::Connection,
     remote_uri: &str,
-) -> Result<Option<String>, String> {
-    // 实现
+) -> Result<Option<String>, CoreError> {
     conn.query_row(
         "SELECT cache_path FROM songs WHERE path = ?1",
         params![remote_uri],
@@ -379,4 +379,5 @@ pub fn get_song_cache_path(
     .optional()
     .map_err(|error| error.to_string())
     .map(|value| value.flatten())
+    .map_err(CoreError::from)
 }

@@ -1,3 +1,4 @@
+use crate::error::CoreError;
 // 云盘登录加密纯函数单点（对齐 Mobile lib/src/cloud/providers/http_login_support.dart）。
 //
 // 三端登录链路复用：天翼（189）RSA-PKCS1 hex、139 mcloud RSA-PKCS1 b64、
@@ -16,10 +17,10 @@ use base64::Engine;
 use num_bigint::BigUint;
 
 /// 十六进制字符串 → BigUint（容忍奇数长度/前导零，Dart BigInt.parse 同语义）。
-fn biguint_from_hex(s: &str) -> Result<BigUint, String> {
+fn biguint_from_hex(s: &str) -> Result<BigUint, CoreError> {
     let s = s.trim();
     if s.is_empty() || !s.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err("RSA 公钥参数格式错误".to_string());
+        return Err(CoreError::from("RSA 公钥参数格式错误".to_string()));
     }
     let padded = if s.len() % 2 == 1 {
         format!("0{s}")
@@ -37,16 +38,20 @@ fn biguint_from_hex(s: &str) -> Result<BigUint, String> {
 
 /// RSA PKCS#1 v1.5 加密：EM = 0x00 || 0x02 || PS(≥8 非零随机) || 0x00 || msg，
 /// 输出与模数等长（大端）。
-fn rsa_pkcs1_encrypt(plain: &[u8], modulus_hex: &str, exponent_hex: &str) -> Result<Vec<u8>, String> {
+fn rsa_pkcs1_encrypt(
+    plain: &[u8],
+    modulus_hex: &str,
+    exponent_hex: &str,
+) -> Result<Vec<u8>, CoreError> {
     let n = biguint_from_hex(modulus_hex)?;
     let e = biguint_from_hex(exponent_hex)?;
     if n <= BigUint::from(1u8) || e == BigUint::from(0u8) {
-        return Err("RSA 公钥参数非法".to_string());
+        return Err(CoreError::from("RSA 公钥参数非法".to_string()));
     }
     let k = (n.bits() as usize).div_ceil(8);
     // PKCS#1 v1.5 最小填充长度：至少 8 字节 PS + 3 字节固定头。
     if plain.len() > k.saturating_sub(11) {
-        return Err("RSA 明文过长".to_string());
+        return Err(CoreError::from("RSA 明文过长".to_string()));
     }
     let ps_len = k - 3 - plain.len();
     let mut em = Vec::with_capacity(k);
@@ -64,7 +69,7 @@ fn rsa_pkcs1_encrypt(plain: &[u8], modulus_hex: &str, exponent_hex: &str) -> Res
         }
     }
     if em.len() - 2 < ps_len {
-        return Err("随机源熵不足".to_string());
+        return Err(CoreError::from("随机源熵不足".to_string()));
     }
     em.push(0x00);
     em.extend_from_slice(plain);
@@ -81,13 +86,21 @@ fn rsa_pkcs1_encrypt(plain: &[u8], modulus_hex: &str, exponent_hex: &str) -> Res
 }
 
 /// RSA PKCS#1 v1.5 公钥加密，hex 输出（对齐 Dart rsaPkcs1Hex，天翼 logbox 用）。
-pub fn rsa_pkcs1_encrypt_hex(plain: &str, modulus_hex: &str, exponent_hex: &str) -> Result<String, String> {
+pub fn rsa_pkcs1_encrypt_hex(
+    plain: &str,
+    modulus_hex: &str,
+    exponent_hex: &str,
+) -> Result<String, CoreError> {
     rsa_pkcs1_encrypt(plain.as_bytes(), modulus_hex, exponent_hex)
         .map(|b| b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
 /// RSA PKCS#1 v1.5 公钥加密，base64 输出（对齐 Dart rsaPkcs1B64，139 mcloud-skey 用）。
-pub fn rsa_pkcs1_encrypt_b64(plain: &str, modulus_hex: &str, exponent_hex: &str) -> Result<String, String> {
+pub fn rsa_pkcs1_encrypt_b64(
+    plain: &str,
+    modulus_hex: &str,
+    exponent_hex: &str,
+) -> Result<String, CoreError> {
     rsa_pkcs1_encrypt(plain.as_bytes(), modulus_hex, exponent_hex).map(|b| B64.encode(b))
 }
 
@@ -95,11 +108,13 @@ pub fn rsa_pkcs1_encrypt_b64(plain: &str, modulus_hex: &str, exponent_hex: &str)
 
 /// AES-ECB + PKCS#7 加密（key 16/24/32 字节）。对齐 Dart
 /// aesEcbPkcs7B64（PaddedBlockCipherImpl(PKCS7Padding(), ECBBlockCipher)）。
-pub fn aes_ecb_pkcs7_encrypt(key: &[u8], data: &[u8]) -> Result<Vec<u8>, String> {
-    use aes::cipher::{BlockEncrypt, KeyInit};
+pub fn aes_ecb_pkcs7_encrypt(key: &[u8], data: &[u8]) -> Result<Vec<u8>, CoreError> {
     use aes::cipher::generic_array::GenericArray;
+    use aes::cipher::{BlockEncrypt, KeyInit};
     if !matches!(key.len(), 16 | 24 | 32) {
-        return Err("AES 密钥长度必须为 16/24/32 字节".to_string());
+        return Err(CoreError::from(
+            "AES 密钥长度必须为 16/24/32 字节".to_string(),
+        ));
     }
     fn ecb_encrypt<C: BlockEncrypt + KeyInit>(key: &[u8], data: &mut [u8]) {
         let cipher = C::new_from_slice(key).expect("key length checked");
@@ -110,7 +125,7 @@ pub fn aes_ecb_pkcs7_encrypt(key: &[u8], data: &[u8]) -> Result<Vec<u8>, String>
     // PKCS#7：pad_len ∈ 1..=16（数据整块对齐时补整块）。
     let pad_len = 16 - (data.len() % 16);
     let mut buf = data.to_vec();
-    buf.extend(std::iter::repeat(pad_len as u8).take(pad_len));
+    buf.extend(std::iter::repeat_n(pad_len as u8, pad_len));
     match key.len() {
         16 => ecb_encrypt::<aes::Aes128>(key, &mut buf),
         24 => ecb_encrypt::<aes::Aes192>(key, &mut buf),
@@ -120,7 +135,7 @@ pub fn aes_ecb_pkcs7_encrypt(key: &[u8], data: &[u8]) -> Result<Vec<u8>, String>
 }
 
 /// AES-128-ECB PKCS#7 加密（base64 输出，key 为 UTF-8 字符串；139 encryptMsg 用）。
-pub fn aes_ecb_pkcs7_encrypt_b64(plain: &str, key: &str) -> Result<String, String> {
+pub fn aes_ecb_pkcs7_encrypt_b64(plain: &str, key: &str) -> Result<String, CoreError> {
     aes_ecb_pkcs7_encrypt(key.as_bytes(), plain.as_bytes()).map(|b| B64.encode(b))
 }
 
@@ -223,8 +238,8 @@ mod tests {
             "69c4e0d86a7b0430d8cdb78070b4c55a"
         );
         // 回环解密验证（含 PKCS#7 去填充）。
-        use aes::cipher::{BlockDecrypt, KeyInit};
         use aes::cipher::generic_array::GenericArray;
+        use aes::cipher::{BlockDecrypt, KeyInit};
         let dec = aes::Aes128::new_from_slice(&key).unwrap();
         for chunk in out.chunks_exact_mut(16) {
             dec.decrypt_block(GenericArray::from_mut_slice(chunk));
@@ -240,8 +255,8 @@ mod tests {
         let mut raw = B64.decode(&out).unwrap();
         assert_eq!(raw.len(), 16);
         // 回环解密验证：明文 "hello" + PKCS#7 填充 0x0b×11。
-        use aes::cipher::{BlockDecrypt, KeyInit};
         use aes::cipher::generic_array::GenericArray;
+        use aes::cipher::{BlockDecrypt, KeyInit};
         let dec = aes::Aes128::new_from_slice(b"0123456789abcdef").unwrap();
         for chunk in raw.chunks_exact_mut(16) {
             dec.decrypt_block(GenericArray::from_mut_slice(chunk));
@@ -264,8 +279,7 @@ mod tests {
         let k = n_hex.len().div_ceil(2);
 
         for msg in ["hi", "skey-t1"] {
-            let cipher_hex =
-                rsa_pkcs1_encrypt_hex(msg, &n_hex, &e_hex).expect("encrypt");
+            let cipher_hex = rsa_pkcs1_encrypt_hex(msg, &n_hex, &e_hex).expect("encrypt");
             let c = biguint_from_hex(&cipher_hex).unwrap();
             assert_eq!(cipher_hex.len(), k * 2, "输出须与模数等长");
 
@@ -357,7 +371,14 @@ mod tests {
         let b = tlv(0x02, &exponent);
         let rsa = tlv(0x30, &[a, b].concat());
         // BIT STRING：首字节未用位数 0 + 内层 SEQUENCE。
-        let bit = tlv(0x03, &[0x00u8].iter().chain(rsa.iter()).copied().collect::<Vec<u8>>());
+        let bit = tlv(
+            0x03,
+            &[0x00u8]
+                .iter()
+                .chain(rsa.iter())
+                .copied()
+                .collect::<Vec<u8>>(),
+        );
         // 长形式触发的算法标识符占位（>128 字节垃圾体仅为测长编码路径）。
         let filler = vec![0x06u8; 200];
         let alg = tlv(0x30, &filler);

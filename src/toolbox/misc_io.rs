@@ -1,13 +1,23 @@
 //! 杂项 IO：更新检查、文本/图片/字节写入、元数据嵌入、公告、状态持久化、壁纸。
 
 use super::*;
+use crate::error::CoreError;
 
-pub async fn check_update_by_rust(owner: String, repo: String) -> Result<String, String> {
+pub async fn check_update_by_rust(owner: String, repo: String) -> Result<String, CoreError> {
+    // owner/repo 作为 URL 路径段拼接，限制字符集防路径/查询注入
+    let valid_part = |s: &str| {
+        !s.is_empty()
+            && s.len() <= 100
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    if !valid_part(&owner) || !valid_part(&repo) {
+        return Err(CoreError::invalid_argument("非法的 GitHub 仓库参数"));
+    }
     let url = format!("https://api.github.com/repos/{owner}/{repo}/releases/latest");
 
-    let client = reqwest::Client::builder()
+    let client = crate::security::ssrf::outbound_client_builder(true)
         .timeout(std::time::Duration::from_secs(10))
-        .dns_resolver(crate::security::ssrf::pinned_dns_resolver())
         .user_agent("XY-Music-Updater")
         .build()
         .map_err(|e| format!("创建更新请求失败: {e}"))?;
@@ -23,15 +33,16 @@ pub async fn check_update_by_rust(owner: String, repo: String) -> Result<String,
         .text()
         .await
         .map_err(|e| format!("读取更新数据失败: {e}"))
+        .map_err(CoreError::from)
 }
 
 /// 保存歌词文本到指定文件。
-pub async fn save_download_lyrics(content: String, dest_path: String) -> Result<String, String> {
+pub async fn save_download_lyrics(content: String, dest_path: String) -> Result<String, CoreError> {
     write_text_file(content, dest_path).await
 }
 
 /// 将文本内容写入指定路径（自动创建父目录）。
-pub async fn write_text_file(content: String, dest_path: String) -> Result<String, String> {
+pub async fn write_text_file(content: String, dest_path: String) -> Result<String, CoreError> {
     let dest = path_validator::validate_path(&dest_path, None)?;
     if let Some(parent) = dest.parent() {
         tokio::fs::create_dir_all(parent)
@@ -51,22 +62,18 @@ pub struct FetchedImage {
 }
 
 /// 通过 reqwest 下载图片二进制数据（绕过 WebView CORS 限制）。
-pub async fn fetch_image_bytes(url: String) -> Result<FetchedImage, String> {
+pub async fn fetch_image_bytes(url: String) -> Result<FetchedImage, CoreError> {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
-        return Err("无效的图片链接".to_string());
+        return Err(CoreError::from("无效的图片链接".to_string()));
     }
 
-    // SSRF 防护：图片直链仅允许公网 http/https 目标
-    crate::security::ssrf::validate_outbound_url(&url)
+    // SSRF 防护：图片直链仅允许公网 http/https 目标（严格模式）
+    crate::security::ssrf::validate_outbound_url_strict(&url)
         .await
         .map_err(|e| format!("图片链接校验失败: {e}"))?;
 
-    let client = reqwest::Client::builder()
+    let client = crate::security::ssrf::outbound_client_builder(true)
         .timeout(std::time::Duration::from_secs(30))
-        // 每个跳转目标都需通过 SSRF 校验
-        .redirect(crate::security::ssrf::ssrf_redirect_policy())
-        // DNS pinning：连接复用校验时刻已钉住的公网 IP，杜绝 rebinding TOCTOU
-        .dns_resolver(crate::security::ssrf::pinned_dns_resolver())
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
         .build()
         .map_err(|e| format!("创建请求客户端失败: {e}"))?;
@@ -78,7 +85,10 @@ pub async fn fetch_image_bytes(url: String) -> Result<FetchedImage, String> {
         .map_err(|e| format!("请求图片失败: {e}"))?;
 
     if !response.status().is_success() {
-        return Err(format!("图片服务器返回错误状态: {}", response.status()));
+        return Err(CoreError::from(format!(
+            "图片服务器返回错误状态: {}",
+            response.status()
+        )));
     }
 
     let mime = response
@@ -88,23 +98,42 @@ pub async fn fetch_image_bytes(url: String) -> Result<FetchedImage, String> {
         .unwrap_or("image/jpeg")
         .to_string();
 
-    let data = response
-        .bytes()
-        .await
-        .map_err(|e| format!("读取图片数据失败: {e}"))?
-        .to_vec();
+    // 边读边限长，防止超大响应把图片二进制全部读入内存
+    const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+    if let Some(len) = response.content_length() {
+        if len > MAX_IMAGE_BYTES as u64 {
+            return Err(CoreError::from("图片数据过大".to_string()));
+        }
+    }
+    let mut response = response;
+    let mut data: Vec<u8> = Vec::new();
+    loop {
+        match response
+            .chunk()
+            .await
+            .map_err(|e| format!("读取图片数据失败: {e}"))?
+        {
+            Some(chunk) => {
+                if data.len().saturating_add(chunk.len()) > MAX_IMAGE_BYTES {
+                    return Err(CoreError::from("图片数据过大".to_string()));
+                }
+                data.extend_from_slice(&chunk);
+            }
+            None => break,
+        }
+    }
 
     if data.is_empty() {
-        return Err("图片数据为空".to_string());
+        return Err(CoreError::from("图片数据为空".to_string()));
     }
 
     Ok(FetchedImage { data, mime })
 }
 
 /// 将前端已下载的字节数据写入目标文件。
-pub async fn save_download_bytes(data: Vec<u8>, dest_path: String) -> Result<String, String> {
+pub async fn save_download_bytes(data: Vec<u8>, dest_path: String) -> Result<String, CoreError> {
     if data.is_empty() {
-        return Err("下载数据为空".to_string());
+        return Err(CoreError::from("下载数据为空".to_string()));
     }
     let dest = path_validator::validate_path(&dest_path, None)?;
     if let Some(parent) = dest.parent() {
@@ -119,20 +148,18 @@ pub async fn save_download_bytes(data: Vec<u8>, dest_path: String) -> Result<Str
 }
 
 /// 将歌曲元数据写入音频文件 tag。
-pub async fn embed_audio_metadata(request: EmbedMetadataRequest) -> Result<(), String> {
+pub async fn embed_audio_metadata(request: EmbedMetadataRequest) -> Result<(), CoreError> {
     let request = request.clone();
     tokio::task::spawn_blocking(move || write_metadata_to_file(&request))
         .await
         .map_err(|e| format!("元数据嵌入任务失败: {e}"))?
 }
 
-pub async fn fetch_announcement() -> Result<String, String> {
+pub async fn fetch_announcement() -> Result<String, CoreError> {
     let url = "https://xy.zh2026.cn/chaoguan/public/api/app.php?action=app_announcement";
 
-    let client = reqwest::Client::builder()
+    let client = crate::security::ssrf::outbound_client_builder(true)
         .timeout(std::time::Duration::from_secs(15))
-        // DNS pinning：公告接口为固定地址，钉住解析结果防 rebinding
-        .dns_resolver(crate::security::ssrf::pinned_dns_resolver())
         .user_agent("XY-Music-Updater")
         .http1_only()
         .build()
@@ -154,7 +181,9 @@ pub async fn fetch_announcement() -> Result<String, String> {
 
     if !status.is_success() {
         let snippet: String = text.chars().take(200).collect();
-        return Err(format!("公告接口返回错误状态: {status} | 响应: {snippet}"));
+        return Err(CoreError::from(format!(
+            "公告接口返回错误状态: {status} | 响应: {snippet}"
+        )));
     }
 
     match serde_json::from_str::<serde_json::Value>(&text) {
@@ -170,17 +199,23 @@ pub async fn fetch_announcement() -> Result<String, String> {
                 .get("msg")
                 .and_then(|m| m.as_str())
                 .unwrap_or("公告接口返回未知错误");
-            Err(format!("公告接口返回错误: {msg}"))
+            Err(CoreError::from(format!("公告接口返回错误: {msg}")))
         }
         Err(_) => {
             let snippet: String = text.chars().take(200).collect();
-            Err(format!("公告数据解析失败，原始响应: {snippet}"))
+            Err(CoreError::from(format!(
+                "公告数据解析失败，原始响应: {snippet}"
+            )))
         }
     }
 }
 
 /// 将 JSON 字符串写入 `{data_dir}/state/{key}.json`。
-pub async fn write_state_json(data_dir: &Path, key: String, value: String) -> Result<(), String> {
+pub async fn write_state_json(
+    data_dir: &Path,
+    key: String,
+    value: String,
+) -> Result<(), CoreError> {
     let sanitized_key = path_validator::sanitize_filename_component(&key)
         .map_err(|e| format!("无效的 key: {}", e))?;
     let state_dir = data_dir.join("state");
@@ -195,7 +230,7 @@ pub async fn write_state_json(data_dir: &Path, key: String, value: String) -> Re
 }
 
 /// 从 `{data_dir}/state/{key}.json` 读取 JSON 字符串。文件不存在时返回 None。
-pub async fn read_state_json(data_dir: &Path, key: String) -> Result<Option<String>, String> {
+pub async fn read_state_json(data_dir: &Path, key: String) -> Result<Option<String>, CoreError> {
     let sanitized_key = path_validator::sanitize_filename_component(&key)
         .map_err(|e| format!("无效的 key: {}", e))?;
     let file_path = data_dir.join("state").join(format!("{sanitized_key}.json"));
@@ -210,21 +245,19 @@ pub async fn read_state_json(data_dir: &Path, key: String) -> Result<Option<Stri
 
 /// 下载壁纸图片到 `{data_dir}/wallpapers/{filename}`，返回本地文件路径。
 pub async fn download_wallpaper(
-    // 实现
     data_dir: &Path,
     url: String,
     filename: String,
-) -> Result<String, String> {
-    // 实现
+) -> Result<String, CoreError> {
     use tokio::fs::File;
     use tokio::io::AsyncWriteExt;
 
     if !(url.starts_with("http://") || url.starts_with("https://")) {
-        return Err("无效的壁纸下载链接".to_string());
+        return Err(CoreError::from("无效的壁纸下载链接".to_string()));
     }
 
-    // SSRF 防护：壁纸源仅允许公网 http/https 目标
-    crate::security::ssrf::validate_outbound_url(&url)
+    // SSRF 防护：壁纸源仅允许公网 http/https 目标（严格模式）
+    crate::security::ssrf::validate_outbound_url_strict(&url)
         .await
         .map_err(|e| format!("壁纸链接校验失败: {e}"))?;
 
@@ -245,12 +278,8 @@ pub async fn download_wallpaper(
         .map_err(|e| format!("创建壁纸目录失败: {e}"))?;
     let dest_path = wallpaper_dir.join(&safe_name);
 
-    let client = reqwest::Client::builder()
+    let client = crate::security::ssrf::outbound_client_builder(true)
         .timeout(std::time::Duration::from_secs(60))
-        // 每个跳转目标都需通过 SSRF 校验
-        .redirect(crate::security::ssrf::ssrf_redirect_policy())
-        // DNS pinning：连接复用校验时刻已钉住的公网 IP，杜绝 rebinding TOCTOU
-        .dns_resolver(crate::security::ssrf::pinned_dns_resolver())
         .user_agent("XY-Music-WallpaperDownloader")
         .build()
         .map_err(|e| format!("创建HTTP客户端失败: {e}"))?;
@@ -261,17 +290,28 @@ pub async fn download_wallpaper(
         .await
         .map_err(|e| format!("下载壁纸失败: {e}"))?;
     if !response.status().is_success() {
-        return Err(format!("下载服务器返回错误状态: {}", response.status()));
+        return Err(CoreError::from(format!(
+            "下载服务器返回错误状态: {}",
+            response.status()
+        )));
     }
 
     let mut file = File::create(&dest_path)
         .await
         .map_err(|e| format!("创建文件失败: {e}"))?;
+    let mut written = 0u64;
+    const MAX_WALLPAPER_BYTES: u64 = 100 * 1024 * 1024;
     while let Some(chunk) = response
         .chunk()
         .await
         .map_err(|e| format!("读取响应数据失败: {e}"))?
     {
+        written = written.saturating_add(chunk.len() as u64);
+        if written > MAX_WALLPAPER_BYTES {
+            drop(file);
+            let _ = tokio::fs::remove_file(&dest_path).await;
+            return Err(CoreError::from("壁纸文件过大".to_string()));
+        }
         file.write_all(&chunk)
             .await
             .map_err(|e| format!("写入文件失败: {e}"))?;
@@ -281,7 +321,7 @@ pub async fn download_wallpaper(
 }
 
 /// 删除 `{data_dir}/wallpapers` 下的已下载壁纸文件。
-pub async fn delete_wallpaper_file(data_dir: &Path, local_path: String) -> Result<(), String> {
+pub async fn delete_wallpaper_file(data_dir: &Path, local_path: String) -> Result<(), CoreError> {
     let wallpaper_dir = data_dir.join("wallpapers");
     let target = PathBuf::from(&local_path);
 
@@ -289,14 +329,14 @@ pub async fn delete_wallpaper_file(data_dir: &Path, local_path: String) -> Resul
         return Ok(());
     }
     if !target.is_file() {
-        return Err("目标不是可删除的壁纸文件".to_string());
+        return Err(CoreError::from("目标不是可删除的壁纸文件".to_string()));
     }
     let canonical_dir =
         std::fs::canonicalize(&wallpaper_dir).map_err(|e| format!("读取壁纸目录失败: {e}"))?;
     let canonical_target =
         std::fs::canonicalize(&target).map_err(|e| format!("读取壁纸文件失败: {e}"))?;
     if !canonical_target.starts_with(&canonical_dir) {
-        return Err("只能删除应用壁纸目录中的文件".to_string());
+        return Err(CoreError::from("只能删除应用壁纸目录中的文件".to_string()));
     }
     tokio::fs::remove_file(&target)
         .await

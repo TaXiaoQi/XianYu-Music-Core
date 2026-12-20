@@ -1,6 +1,7 @@
 //! QQ 音乐（tx）推荐歌单：fcg 标签目录与按标签分页（JSONP 剥壳兜底）。
 
 use super::*;
+use crate::error::CoreError;
 
 const TX_HEADERS: &[(&str, &str)] = &[("Referer", "https://y.qq.com/")];
 const PAGE_SIZE: u64 = 20;
@@ -32,17 +33,23 @@ fn strip_jsonp(body: &str) -> &str {
     }
 }
 
-async fn tx_get_json(url: &str, timeout_secs: u64, err: &str) -> Result<serde_json::Value, String> {
+async fn tx_get_json(
+    url: &str,
+    timeout_secs: u64,
+    err: &str,
+) -> Result<serde_json::Value, CoreError> {
     let body = tokio::time::timeout(
         Duration::from_secs(timeout_secs),
         http_get_text(url, TX_HEADERS),
     )
     .await
     .map_err(|_| format!("{} timeout", err))??;
-    serde_json::from_str(strip_jsonp(&body)).map_err(|e| format!("{} invalid JSON: {}", err, e))
+    serde_json::from_str(strip_jsonp(&body))
+        .map_err(|e| format!("{} invalid JSON: {}", err, e))
+        .map_err(CoreError::from)
 }
 
-pub async fn tx_tags() -> Result<LxRecommendTagsResult, String> {
+pub async fn tx_tags() -> Result<LxRecommendTagsResult, CoreError> {
     let data = tx_get_json(tx_tags_url(), 6, "TX recommend tags").await?;
 
     // data.categories[1..]：首组"热门"仅含"全部"，默认标签由空 tag 覆盖，不进分组
@@ -100,7 +107,7 @@ pub async fn tx_tags() -> Result<LxRecommendTagsResult, String> {
 pub async fn tx_sheets_by_tag(
     tag_id: &str,
     page: u32,
-) -> Result<LxRecommendSheetsResult, String> {
+) -> Result<LxRecommendSheetsResult, CoreError> {
     let category_id = if tag_id.is_empty() {
         TX_DEFAULT_CATEGORY
     } else {

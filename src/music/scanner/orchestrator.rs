@@ -1,14 +1,10 @@
 use super::super::types::{FolderNode, Song};
-use super::super::utils::{
-    // 实现
-    descendant_prefixes,
-    is_supported_library_extension,
-    normalize_path,
-};
+use super::super::utils::{descendant_prefixes, is_supported_library_extension, normalize_path};
 use super::diff::{collect_scan_diff, load_db_snapshot_for_folder};
 use super::parser::parse_audio_files_internal;
 use super::progress::{ScanProgressReporter, ScanProgressSink};
 use super::repository::{apply_scan_changes, mark_scan_exclusions};
+use crate::error::CoreError;
 use crate::music::scanner::ScanOptions;
 use rusqlite::{params, OptionalExtension};
 use std::collections::{HashMap, HashSet};
@@ -31,8 +27,7 @@ pub fn scan_single_directory_internal(
     folder_total: usize,
     options: ScanOptions,
     cover_cache_dir: Option<PathBuf>,
-) -> Result<Vec<Song>, String> {
-    // 实现
+) -> Result<Vec<Song>, CoreError> {
     let normalized_folder = normalize_path(&folder_path);
     let reporter = sink.map(|sink| {
         ScanProgressReporter::new(
@@ -60,7 +55,7 @@ pub fn scan_single_directory_internal(
         if let Some(reporter) = reporter.as_ref() {
             reporter.emit_error(error.clone());
         }
-        return Err(error);
+        return Err(CoreError::from(error));
     }
 
     // 按歌曲规范化路径进行稳定排序，保证入库及头像更新时序的唯一性
@@ -114,7 +109,7 @@ pub fn scan_single_directory_internal(
             let has_cover = song
                 .cover_thumb_path
                 .as_deref()
-                .map_or(false, |value| !value.trim().is_empty());
+                .is_some_and(|value| !value.trim().is_empty());
             if has_cover || song.path.contains("::track") {
                 continue;
             }
@@ -168,8 +163,7 @@ pub fn parse_audio_files(
     paths: Vec<String>,
     minimum_duration_seconds: Option<u32>,
     minimum_file_size_bytes: Option<u64>,
-) -> Result<Vec<Song>, String> {
-    // 实现
+) -> Result<Vec<Song>, CoreError> {
     let options = ScanOptions::from_minimum_duration_seconds(minimum_duration_seconds)
         .with_minimum_file_size_bytes(minimum_file_size_bytes);
     Ok(parse_audio_files_internal(paths, options))
@@ -180,11 +174,10 @@ pub fn parse_music_folder(
     folder_path: String,
     minimum_duration_seconds: Option<u32>,
     minimum_file_size_bytes: Option<u64>,
-) -> Result<Vec<Song>, String> {
-    // 实现
+) -> Result<Vec<Song>, CoreError> {
     let root = Path::new(&folder_path);
     if !root.is_dir() || fs::read_dir(root).is_err() {
-        return Err("所选路径不是可读取的文件夹".to_string());
+        return Err(CoreError::from("所选路径不是可读取的文件夹".to_string()));
     }
 
     let options = ScanOptions::from_minimum_duration_seconds(minimum_duration_seconds)
@@ -205,10 +198,7 @@ pub fn parse_music_folder(
     Ok(parse_audio_files_internal(paths, options))
 }
 
-pub fn find_first_song_recursive(
-    path: &Path,
-    conn: &rusqlite::Connection,
-) -> Option<String> {
+pub fn find_first_song_recursive(path: &Path, conn: &rusqlite::Connection) -> Option<String> {
     let path_str = normalize_path(&path.to_string_lossy());
     let (prefix_forward, prefix_back) = descendant_prefixes(&path_str);
 
@@ -280,7 +270,6 @@ pub fn scan_folder_recursive(
     max_depth: u32,
     conn: &rusqlite::Connection,
 ) -> Option<FolderNode> {
-    // 实现
     if current_depth > max_depth {
         return None;
     }

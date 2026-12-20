@@ -15,6 +15,7 @@
 //! 路由响应由 Swift 侧 `IosAudioSessionPlugin` 配合（详见 coreaudio.rs
 //! 模块注释）。iOS 无 USB 独占途径，`shared_mode=false` 直接报错。
 
+use crate::error::CoreError;
 use serde::{Deserialize, Serialize};
 
 // decoder/diag 基础设施被 ohos_audio / coreaudio 复用，模块在
@@ -85,7 +86,7 @@ pub struct ExclusivePlayRequest {
 // =========================================================================
 
 /// 启动 USB 独占播放。返回设备名或错误信息。
-pub fn start_exclusive_playback(request: ExclusivePlayRequest) -> Result<String, String> {
+pub fn start_exclusive_playback(request: ExclusivePlayRequest) -> Result<String, CoreError> {
     #[cfg(target_os = "android")]
     {
         android_aaudio::start_exclusive_playback(request)
@@ -103,9 +104,11 @@ pub fn start_exclusive_playback(request: ExclusivePlayRequest) -> Result<String,
         // 非 Android/鸿蒙/iOS 平台（Windows 走独立实现）：
         // 按 sharedMode 区分文案，避免共享 DSP 管线误报「USB 独占」。
         if request.shared_mode {
-            Err("DSP 音频管线在当前平台不可用".to_string())
+            Err(CoreError::from("DSP 音频管线在当前平台不可用".to_string()))
         } else {
-            Err("USB 独占模式仅在 Android 端可用".to_string())
+            Err(CoreError::from(
+                "USB 独占模式仅在 Android 端可用".to_string(),
+            ))
         }
     }
 }
@@ -219,7 +222,7 @@ pub fn set_exclusive_volume_balance_gain(gain: f32) {
 }
 
 /// 更新 EQ 设置。
-pub fn set_exclusive_equalizer(settings_json: String) -> Result<(), String> {
+pub fn set_exclusive_equalizer(settings_json: String) -> Result<(), CoreError> {
     #[cfg(target_os = "android")]
     {
         android_aaudio::set_exclusive_equalizer(&settings_json)
@@ -240,7 +243,7 @@ pub fn set_exclusive_equalizer(settings_json: String) -> Result<(), String> {
 }
 
 /// 更新音效设置。
-pub fn set_exclusive_sound_effect(settings_json: String) -> Result<(), String> {
+pub fn set_exclusive_sound_effect(settings_json: String) -> Result<(), CoreError> {
     #[cfg(target_os = "android")]
     {
         android_aaudio::set_exclusive_sound_effect(&settings_json)

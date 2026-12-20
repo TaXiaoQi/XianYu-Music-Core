@@ -62,6 +62,12 @@ pub struct ChannelRack {
     dyn_comp_reduction: [f32; 2],   // 各声道压缩增益
 }
 
+impl Default for ChannelRack {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ChannelRack {
     // ChannelRack
     pub fn new() -> Self {

@@ -106,7 +106,10 @@ mod tests {
     #[test]
     fn loose_contains_rules() {
         assert!(loose_contains("Hello - World", "hello world"));
-        assert!(loose_contains("海阔天空（超级至尊 Live 加强版）", "海阔天空"));
+        assert!(loose_contains(
+            "海阔天空（超级至尊 Live 加强版）",
+            "海阔天空"
+        ));
         assert!(!loose_contains("晴天（Live）", "晴天")); // 双方 <3 字：仅相等才匹配
         assert!(loose_contains("ab", "ab")); // 相等即可，即使短
         assert!(!loose_contains("ab", "ba"));

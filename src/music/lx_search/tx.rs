@@ -1,6 +1,7 @@
 //! QQ 音乐（tx）音源搜索：搜索、专辑、曲目间隔批量查询。
 
 use super::*;
+use crate::error::CoreError;
 use std::collections::HashMap;
 
 fn tx_string_field(item: &serde_json::Value, keys: &[&str]) -> String {
@@ -40,7 +41,7 @@ fn tx_pick_search_raw_list(data: &serde_json::Value) -> Option<&serde_json::Valu
 
     for path in PATHS {
         if let Some(value) = data.pointer(path) {
-            if value.as_array().map_or(false, |arr| !arr.is_empty()) {
+            if value.as_array().is_some_and(|arr| !arr.is_empty()) {
                 return Some(value);
             }
         }
@@ -288,7 +289,7 @@ pub fn tx_handle_result(raw_list: &serde_json::Value) -> Vec<LxSearchItem> {
     list
 }
 
-pub async fn search_tx(keyword: &str, limit: u32) -> Result<Vec<LxSearchItem>, String> {
+pub async fn search_tx(keyword: &str, limit: u32) -> Result<Vec<LxSearchItem>, CoreError> {
     if limit <= super::SEARCH_PAGE_SIZE {
         return search_tx_page(keyword, 1, limit).await;
     }
@@ -298,7 +299,11 @@ pub async fn search_tx(keyword: &str, limit: u32) -> Result<Vec<LxSearchItem>, S
     .await
 }
 
-async fn search_tx_page(keyword: &str, page: u32, limit: u32) -> Result<Vec<LxSearchItem>, String> {
+async fn search_tx_page(
+    keyword: &str,
+    page: u32,
+    limit: u32,
+) -> Result<Vec<LxSearchItem>, CoreError> {
     // 优先走无需签名的 soso 接口。
     //
     // 带签名的 musics.fcg 已返回 code 2000（签名校验失败），
@@ -349,7 +354,9 @@ async fn search_tx_page(keyword: &str, page: u32, limit: u32) -> Result<Vec<LxSe
     if body.get("code").and_then(|v| v.as_i64()) != Some(0)
         || body.pointer("/req/code").and_then(|v| v.as_i64()) != Some(0)
     {
-        return Err("TX search: invalid response code".to_string());
+        return Err(CoreError::from(
+            "TX search: invalid response code".to_string(),
+        ));
     }
 
     // Desktop 接口通常返回 body.song.list；部分环境会返回 body.songlist 或 item_song。
@@ -415,7 +422,11 @@ async fn search_tx_page(keyword: &str, page: u32, limit: u32) -> Result<Vec<LxSe
 /// QQ 音乐搜索（soso 接口，无需签名）。
 ///
 /// 必须使用移动端 User-Agent：桌面版 UA 会得到 `code:0` 但列表为空。
-async fn search_tx_soso(keyword: &str, page: u32, limit: u32) -> Result<Vec<LxSearchItem>, String> {
+async fn search_tx_soso(
+    keyword: &str,
+    page: u32,
+    limit: u32,
+) -> Result<Vec<LxSearchItem>, CoreError> {
     const MOBILE_UA: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 13_2_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/13.0.3 Mobile/15E148 Safari/604.1";
 
     // 注意：不能带 new_json=1，否则上游返回 code:0 但 song.list 恒为空。
@@ -436,7 +447,7 @@ async fn search_tx_soso(keyword: &str, page: u32, limit: u32) -> Result<Vec<LxSe
     .await?;
 
     if body.get("code").and_then(|v| v.as_i64()) != Some(0) {
-        return Err("TX soso: code != 0".to_string());
+        return Err(CoreError::from("TX soso: code != 0".to_string()));
     }
 
     // soso 接口的列表位于 data.song.list，复用统一的路径探测与解析。
@@ -467,7 +478,7 @@ pub async fn tx_search_albums(
     keyword: &str,
     page: u32,
     limit: u32,
-) -> Result<Vec<serde_json::Value>, String> {
+) -> Result<Vec<serde_json::Value>, CoreError> {
     let request_data = serde_json::json!({
         "comm": {
             "_channelid": "0",
@@ -515,7 +526,9 @@ pub async fn tx_search_albums(
     if body.get("code").and_then(|v| v.as_i64()) != Some(0)
         || body.pointer("/req/code").and_then(|v| v.as_i64()) != Some(0)
     {
-        return Err("TX album search: invalid response code".to_string());
+        return Err(CoreError::from(
+            "TX album search: invalid response code".to_string(),
+        ));
     }
     let data = body
         .pointer("/req/data")
@@ -548,7 +561,7 @@ pub async fn tx_album_songs(
     album_mid: &str,
     page: u32,
     limit: u32,
-) -> Result<Vec<LxSearchItem>, String> {
+) -> Result<Vec<LxSearchItem>, CoreError> {
     let request_data = serde_json::json!({
         "comm": { "ct": "24", "cv": "0" },
         "req": {
@@ -579,7 +592,9 @@ pub async fn tx_album_songs(
     if body.get("code").and_then(|v| v.as_i64()) != Some(0)
         || body.pointer("/req/code").and_then(|v| v.as_i64()) != Some(0)
     {
-        return Err("TX album songs: invalid response code".to_string());
+        return Err(CoreError::from(
+            "TX album songs: invalid response code".to_string(),
+        ));
     }
     let song_list = body
         .pointer("/req/data/songList")
@@ -596,7 +611,9 @@ pub async fn tx_album_songs(
 /// 批量查询 QQ 歌曲时长（UniformRuleCtrl CgiGetTrackInfo，按 songid）。
 ///
 /// 每批最多 50 条，单批失败不影响其余批次。返回 id → 秒。
-pub async fn tx_batch_track_interval(song_ids: &[String]) -> Result<HashMap<String, u64>, String> {
+pub async fn tx_batch_track_interval(
+    song_ids: &[String],
+) -> Result<HashMap<String, u64>, CoreError> {
     let mut duration_map = HashMap::new();
     const CHUNK_SIZE: usize = 50;
     for chunk in song_ids.chunks(CHUNK_SIZE) {
@@ -618,7 +635,7 @@ pub async fn tx_batch_track_interval(song_ids: &[String]) -> Result<HashMap<Stri
         });
         let request_str = match serde_json::to_string(&request_data) {
             Ok(s) => s,
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(CoreError::from(e.to_string())),
         };
         if let Ok(resp) = http_post_json(
             "https://u.y.qq.com/cgi-bin/musicu.fcg",

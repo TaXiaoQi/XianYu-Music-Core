@@ -18,11 +18,17 @@ pub fn rule_item_matches(item: &Value, s: &str) -> bool {
     if pattern.is_empty() {
         return false;
     }
-    let Ok(rx) = Regex::new(pattern) else { return false };
+    let Ok(rx) = Regex::new(pattern) else {
+        return false;
+    };
     if !rx.is_match(s) {
         return false;
     }
-    if let Some(req) = item.get("require").and_then(Value::as_str).filter(|r| !r.is_empty()) {
+    if let Some(req) = item
+        .get("require")
+        .and_then(Value::as_str)
+        .filter(|r| !r.is_empty())
+    {
         match Regex::new(req) {
             Ok(rx2) => return rx2.is_match(s),
             Err(_) => return false,
@@ -33,7 +39,10 @@ pub fn rule_item_matches(item: &Value, s: &str) -> bool {
 
 /// 规则数组：任一条目命中即视为命中
 fn rule_set_matches(rules: &Value, s: &str) -> bool {
-    rules.as_array().map(|arr| arr.iter().any(|it| rule_item_matches(it, s))).unwrap_or(false)
+    rules
+        .as_array()
+        .map(|arr| arr.iter().any(|it| rule_item_matches(it, s)))
+        .unwrap_or(false)
 }
 
 /// MusicFree 特征（内置默认）：module.exports 赋值 / exports.default / platform+search 同现
@@ -176,9 +185,14 @@ pub fn parse_script_header(script: &str) -> (String, String, String) {
     let mut version = String::new();
     let mut author = String::new();
     for line in header.lines() {
-        let Some(m) = rx_line.captures(line) else { continue };
+        let Some(m) = rx_line.captures(line) else {
+            continue;
+        };
         let key = m.get(1).map(|x| x.as_str()).unwrap_or("");
-        let val = m.get(2).map(|x| x.as_str().trim().to_string()).unwrap_or_default();
+        let val = m
+            .get(2)
+            .map(|x| x.as_str().trim().to_string())
+            .unwrap_or_default();
         match key {
             "name" if name.is_empty() => name = trunc(&val, 24),
             "version" if version.is_empty() => version = trunc(&val, 36),
@@ -238,7 +252,10 @@ mod tests {
         // module.exports 存在时即便出现 EVENT_NAMES 也不算 lx
         let s = "EVENT_NAMES.request; module.exports = { platform: 'netease' }";
         assert_eq!(detect_format(s), "musicfree");
-        assert_eq!(detect_format("exports.default = { platform: 'kw' }"), "musicfree");
+        assert_eq!(
+            detect_format("exports.default = { platform: 'kw' }"),
+            "musicfree"
+        );
         let s3 = "const plugin = { platform: 'kg', search: function(){} }";
         assert_eq!(detect_format(s3), "musicfree");
     }
@@ -286,7 +303,10 @@ mod tests {
         assert_ne!(detect_format_with("lx.on('request')", &rules), "lx");
         assert_eq!(detect_format_with("ANIME_PROTO_V2", &rules), "anime");
         // musicfree 内置默认保留
-        assert_eq!(detect_format_with("module.exports = {}", &rules), "musicfree");
+        assert_eq!(
+            detect_format_with("module.exports = {}", &rules),
+            "musicfree"
+        );
     }
 
     #[test]
@@ -296,9 +316,15 @@ mod tests {
             "musicfreeExcludePatterns": [{ "pattern": "NOT_LX_ENGINE" }]
         });
         let rules = merge_format_rules(&override_cfg);
-        assert_eq!(detect_format_with("NOT_LX_ENGINE lx.on('x')", &rules), "unknown");
+        assert_eq!(
+            detect_format_with("NOT_LX_ENGINE lx.on('x')", &rules),
+            "unknown"
+        );
         // musicfree 特征仍按默认（未被排除干扰）
-        assert_eq!(detect_format_with("module.exports = {}", &rules), "musicfree");
+        assert_eq!(
+            detect_format_with("module.exports = {}", &rules),
+            "musicfree"
+        );
     }
 
     #[test]
@@ -311,18 +337,32 @@ mod tests {
     fn rule_item_invalid_regex_never_matches() {
         assert!(!rule_item_matches(&json!({ "pattern": "([" }), "anything"));
         assert!(!rule_item_matches(&json!({}), "anything"));
-        assert!(rule_item_matches(&json!({ "pattern": "abc", "require": "def" }), "abcdef"));
-        assert!(!rule_item_matches(&json!({ "pattern": "abc", "require": "xyz" }), "abcdef"));
+        assert!(rule_item_matches(
+            &json!({ "pattern": "abc", "require": "def" }),
+            "abcdef"
+        ));
+        assert!(!rule_item_matches(
+            &json!({ "pattern": "abc", "require": "xyz" }),
+            "abcdef"
+        ));
     }
 
     #[test]
     fn built_in_rules_all_compile() {
         let rules = built_in_format_rules();
-        for set in [&rules.lx, &rules.musicfree, &rules.musicfree_exclude, &rules.anime] {
+        for set in [
+            &rules.lx,
+            &rules.musicfree,
+            &rules.musicfree_exclude,
+            &rules.anime,
+        ] {
             let arr = set.as_array().expect("内置规则必须是数组");
             assert!(!arr.is_empty());
             for item in arr {
-                let p = item.get("pattern").and_then(Value::as_str).expect("缺少 pattern");
+                let p = item
+                    .get("pattern")
+                    .and_then(Value::as_str)
+                    .expect("缺少 pattern");
                 Regex::new(p).expect("内置规则必须可编译");
             }
         }

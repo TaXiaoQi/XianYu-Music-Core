@@ -1,6 +1,7 @@
 //! QQ 音乐（tx）歌词抓取：QRC 解密与逐字歌词解析。
 
 use super::*;
+use crate::error::CoreError;
 use base64::Engine;
 use regex::Regex;
 use std::sync::OnceLock;
@@ -137,7 +138,7 @@ fn tx_get_intv(interval: &str) -> u64 {
     if !interval.contains('.') {
         interval.push_str(".0");
     }
-    let arr: Vec<&str> = interval.split(|c| c == ':' || c == '.').collect();
+    let arr: Vec<&str> = interval.split([':', '.']).collect();
     let mut arr = arr.to_vec();
     while arr.len() < 3 {
         arr.insert(0, "0");
@@ -231,9 +232,7 @@ fn tx_parse(lrc: &str, tlrc: &str, rlrc: &str) -> LyricResult {
     info
 }
 
-pub async fn fetch_tx_lyric(
-    song_info: &LyricSongInfo,
-) -> Result<Option<LyricResult>, String> {
+pub async fn fetch_tx_lyric(song_info: &LyricSongInfo) -> Result<Option<LyricResult>, CoreError> {
     let song_id_num = song_info
         .song_id
         .as_ref()
@@ -386,13 +385,13 @@ pub async fn fetch_tx_lyric(
             let truncate = |s: &str, n: usize| -> String {
                 s.chars().take(n).collect::<String>().replace('\n', " ")
             };
-            return Err(format!(
+            return Err(CoreError::from(format!(
                 "tx 无歌词 songmid={songmid} songID={song_id_num} main_status={} main_body={} legacy_status={} legacy_body={}",
                 resp.status,
                 truncate(&resp.body, 200),
                 old_resp.status,
                 truncate(&old_resp.body, 160),
-            ));
+            )));
         }
     }
 

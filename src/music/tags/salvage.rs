@@ -78,10 +78,7 @@ pub fn read_salvaged_wav_tags(path: &Path, read_cover_art: bool) -> Result<Tagge
     let mut reader = BufReader::new(file);
     let mut tags = Vec::new();
 
-    let wav_start = match read_leading_id3_tag(&mut reader, &mut tags, read_cover_art)? {
-        Some(id3_size) => id3_size,
-        None => 0,
-    };
+    let wav_start = read_leading_id3_tag(&mut reader, &mut tags, read_cover_art)?.unwrap_or(0);
 
     reader.seek(SeekFrom::Start(wav_start)).map_err(|_| ())?;
     tags.extend(parse_wav_chunks(&mut reader, read_cover_art)?);
@@ -128,8 +125,18 @@ where
     Ok(Some(id3_size))
 }
 
+/// 单次抢救读取的最大块（ID3v2 标签块 / WAV LIST chunk 等）：畸形文件声明的
+/// 4GB chunk 不应先分配内存再 read_exact 失败，避免扫描曲库时被 OOM 打崩。
+const MAX_SALVAGE_CHUNK_BYTES: usize = 32 * 1024 * 1024;
+/// 单个 ID3v2 文本帧上限（歌词/标题帧正常远小于该值）。
+const MAX_ID3_FRAME_BYTES: usize = 8 * 1024 * 1024;
+
 pub fn leading_id3v2_size(bytes: &[u8]) -> Option<usize> {
     if bytes.len() < 10 || &bytes[..3] != b"ID3" {
+        return None;
+    }
+    // ID3v2 大小字段是 4 字节 syncsafe 整数，高 bit 必须为 0
+    if bytes[6..10].iter().any(|&b| b & 0x80 != 0) {
         return None;
     }
 
@@ -196,6 +203,9 @@ pub fn read_chunk<R>(reader: &mut R, size: usize) -> Option<Vec<u8>>
 where
     R: Read,
 {
+    if size > MAX_SALVAGE_CHUNK_BYTES {
+        return None;
+    }
     let mut bytes = vec![0u8; size];
     reader.read_exact(&mut bytes).ok()?;
     Some(bytes)
@@ -268,7 +278,7 @@ where
         if frame_id.as_bytes().iter().all(|byte| *byte == 0) || frame_size == 0 {
             break;
         }
-        if frame_size > remaining {
+        if frame_size > remaining || frame_size > MAX_ID3_FRAME_BYTES {
             break;
         }
 
@@ -297,11 +307,7 @@ where
     has_items.then_some(tag)
 }
 
-pub fn skip_id3v2_extended_header<R>(
-    reader: &mut R,
-    major: u8,
-    remaining: usize,
-) -> Option<usize>
+pub fn skip_id3v2_extended_header<R>(reader: &mut R, major: u8, remaining: usize) -> Option<usize>
 where
     R: Read + Seek,
 {
@@ -372,7 +378,7 @@ pub fn decode_utf16_with_bom(bytes: &[u8]) -> Option<String> {
 }
 
 pub fn decode_utf16_le(bytes: &[u8]) -> Option<String> {
-    if bytes.len() % 2 != 0 {
+    if !bytes.len().is_multiple_of(2) {
         return None;
     }
 
@@ -384,7 +390,7 @@ pub fn decode_utf16_le(bytes: &[u8]) -> Option<String> {
 }
 
 pub fn decode_utf16_be(bytes: &[u8]) -> Option<String> {
-    if bytes.len() % 2 != 0 {
+    if !bytes.len().is_multiple_of(2) {
         return None;
     }
 
@@ -559,5 +565,25 @@ pub fn lofty_tag_from_id3(id3_tag: id3::Tag, read_cover_art: bool) -> Tag {
 pub fn insert_optional_text(tag: &mut Tag, key: ItemKey, value: Option<&str>) {
     if let Some(value) = value.and_then(clean_text) {
         let _ = tag.insert_text(key, value);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn salvage_limits_reject_oversized_untrusted_sizes() {
+        // syncsafe 大小字段高 bit 置位应视为非法
+        let bad = [b'I', b'D', b'3', 4, 0, 0, 0x80, 0, 0, 0];
+        assert!(leading_id3v2_size(&bad).is_none());
+        let good = [b'I', b'D', b'3', 4, 0, 0, 0, 0, 0, 10];
+        assert_eq!(leading_id3v2_size(&good), Some(20));
+        // 畸形大 chunk 在分配前即被拒绝
+        let mut cursor = std::io::Cursor::new(vec![0u8; 16]);
+        assert!(read_chunk(&mut cursor, usize::MAX).is_none());
+        assert!(read_chunk(&mut cursor, 64).is_none());
+        let mut cursor2 = std::io::Cursor::new(vec![0u8; 16]);
+        assert_eq!(read_chunk(&mut cursor2, 8).map(|v| v.len()), Some(8));
     }
 }

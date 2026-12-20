@@ -41,7 +41,9 @@ fn leading_index() -> &'static Regex {
 /// 歌手段的合作标注括号（feat/ft/featuring/with，不区分大小写）
 fn feat_group() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?i)\s*[（(][^）)]*(?:feat|ft|featuring|with)[^）)]*[）)]").unwrap())
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)\s*[（(][^）)]*(?:feat|ft|featuring|with)[^）)]*[）)]").unwrap()
+    })
 }
 
 /// 去扩展名与音质/来源标签（括号包裹形式整体剔除），返回 (清理后文件名, 被剔除的标签括号列表)。
@@ -79,10 +81,7 @@ fn clean_cloud_filename(raw: &str) -> (String, Vec<String>) {
 /// 完全无有效内容的极端输入回退为 `{title: raw（trim）, artist: None}`。
 pub fn cloud_split_filename(raw: &str) -> CloudFilenameParts {
     let (cleaned, quality_tags) = clean_cloud_filename(raw);
-    let name = leading_index()
-        .replace(&cleaned, "")
-        .trim()
-        .to_string();
+    let name = leading_index().replace(&cleaned, "").trim().to_string();
     if name.is_empty() {
         return CloudFilenameParts {
             title: raw.to_string(),
@@ -160,7 +159,10 @@ mod tests {
     fn 音质标签括号剔除并收集() {
         let p = cloud_split_filename("晴天 (FLAC) [无损] 周杰伦.mp3");
         assert_eq!(p.title, "晴天 周杰伦");
-        assert_eq!(p.quality_tags, vec!["(FLAC)".to_string(), "[无损]".to_string()]);
+        assert_eq!(
+            p.quality_tags,
+            vec!["(FLAC)".to_string(), "[无损]".to_string()]
+        );
         let p2 = cloud_split_filename("歌名 (HQ)（伴奏）.m4a");
         assert_eq!(p2.title, "歌名");
         assert_eq!(p2.quality_tags.len(), 2);

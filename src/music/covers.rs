@@ -1,3 +1,4 @@
+use crate::error::CoreError;
 // music/covers.rs - 封面磁盘缓存（弦予原创实现）：缩略图与全尺寸封面双缓存，
 // 内容寻址 + 别名索引 + 无图负缓存三件套。
 // 缓存键 = 音频文件（归一化路径 + 长度 + 修改时间）的哈希；
@@ -213,10 +214,7 @@ fn persist_raw_bytes(bytes: &[u8], dest: &Path) -> Option<String> {
 // 渲染后的图像按指定格式编码落盘。
 fn persist_rendered_image(img: &DynamicImage, format: ImageFormat, dest: &Path) -> Option<String> {
     swap_into_place(
-        |writer| {
-            img.write_to(writer, format)
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
-        },
+        |writer| img.write_to(writer, format).map_err(std::io::Error::other),
         dest,
     )
 }
@@ -572,7 +570,7 @@ fn fabricate_full_cover(
 // ---------- 缓存维护 ----------
 
 // 清空目录内的全部文件（不含子目录）。
-fn empty_directory(cache_dir: &Path) -> Result<(), String> {
+fn empty_directory(cache_dir: &Path) -> Result<(), CoreError> {
     if !cache_dir.exists() {
         return Ok(());
     }
@@ -623,7 +621,7 @@ pub fn run_cache_cleanup(cache_dir: &Path) {
 }
 
 /// 清空封面缓存（含无图负缓存）。
-pub fn clear_cover_cache(cache_dir: &Path) -> Result<(), String> {
+pub fn clear_cover_cache(cache_dir: &Path) -> Result<(), CoreError> {
     empty_directory(cache_dir)?;
     clear_no_cover_negative_cache();
     Ok(())
@@ -678,10 +676,8 @@ pub fn save_embedded_cover_from_bytes(bytes: &[u8], covers_dir: &Path) -> Option
     let sha256_hex = digest_bytes(bytes);
     let target_path = covers_dir.join(format!("cloud-embed-{}.{}", sha256_hex, ext));
 
-    if !covers_dir.exists() {
-        if fs::create_dir_all(covers_dir).is_err() {
-            return None;
-        }
+    if !covers_dir.exists() && fs::create_dir_all(covers_dir).is_err() {
+        return None;
     }
 
     persist_raw_bytes(bytes, &target_path).map(|stored| normalize_path(&stored))
@@ -696,7 +692,7 @@ pub async fn get_song_cover_thumbnail(
     cache_root: PathBuf,
     db_conn: Arc<Mutex<rusqlite::Connection>>,
     path: String,
-) -> Result<String, String> {
+) -> Result<String, CoreError> {
     let _permit = thumbnail_semaphore()
         .acquire()
         .await
@@ -733,7 +729,7 @@ pub async fn get_song_cover(
     cache_root: PathBuf,
     db_conn: Arc<Mutex<rusqlite::Connection>>,
     path: String,
-) -> Result<String, String> {
+) -> Result<String, CoreError> {
     let _permit = full_cover_semaphore()
         .acquire()
         .await

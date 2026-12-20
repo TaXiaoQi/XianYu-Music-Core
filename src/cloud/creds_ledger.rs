@@ -10,6 +10,7 @@
 //! 端上运行时仍用各自本地实现；本模块作为语义单点被 fixture 锁锁定
 //! （见 `tests/creds_localfirst_fixtures.rs`）。
 
+use crate::error::CoreError;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
@@ -68,10 +69,14 @@ fn coerce_str(v: &Value) -> String {
 }
 
 /// v1/v2 账本条目 schema 校验：条目必须是 JSON 对象，字段按两端容错语义归一。
-pub fn validate_ledger_entry(v: &Value) -> Result<LedgerEntry, String> {
+pub fn validate_ledger_entry(v: &Value) -> Result<LedgerEntry, CoreError> {
     let obj: &Map<String, Value> = match v {
         Value::Object(m) => m,
-        _ => return Err(format!("账本条目 schema 违例：期望对象，得到 {v}")),
+        _ => {
+            return Err(CoreError::from(format!(
+                "账本条目 schema 违例：期望对象，得到 {v}"
+            )))
+        }
     };
     let mut cred = BTreeMap::new();
     if let Some(Value::Object(raw)) = obj.get("cred") {
@@ -129,9 +134,7 @@ pub fn payload_kind(payload: &Value) -> PayloadKind {
     };
     match obj.get(KEY_TS) {
         Some(v) => match v.as_f64() {
-            Some(f) if f.is_finite() && f > 0.0 => PayloadKind::V2 {
-                ts: f as i64,
-            },
+            Some(f) if f.is_finite() && f > 0.0 => PayloadKind::V2 { ts: f as i64 },
             _ => PayloadKind::Legacy,
         },
         None => PayloadKind::Legacy,
@@ -245,14 +248,14 @@ pub fn dedupe_by_nickname(list: Vec<LedgerEntry>) -> (Vec<LedgerEntry>, usize) {
 /// 已知分叉（记录不收敛）：Mobile `importFromSync` 旧格式路径只做 accountId
 /// upsert、不做昵称去重；Core 采用桌面超集（upsert + 昵称去重），
 /// Mobile 端可在后续版本对齐。
-pub fn merge_accounts_union(local: Vec<LedgerEntry>, incoming: Vec<LedgerEntry>) -> (Vec<LedgerEntry>, bool) {
+pub fn merge_accounts_union(
+    local: Vec<LedgerEntry>,
+    incoming: Vec<LedgerEntry>,
+) -> (Vec<LedgerEntry>, bool) {
     let before = stable_entries_json(&local);
     let mut merged = local;
     for a in incoming {
-        if let Some(slot) = merged
-            .iter_mut()
-            .find(|x| x.account_id == a.account_id)
-        {
+        if let Some(slot) = merged.iter_mut().find(|x| x.account_id == a.account_id) {
             *slot = a;
         } else {
             merged.push(a);
@@ -333,7 +336,10 @@ mod tests {
 
     #[test]
     fn payload_kind_parse() {
-        assert_eq!(payload_kind(&json!({ "__ts__": 100 })), PayloadKind::V2 { ts: 100 });
+        assert_eq!(
+            payload_kind(&json!({ "__ts__": 100 })),
+            PayloadKind::V2 { ts: 100 }
+        );
         assert_eq!(payload_kind(&json!({ "__ts__": 0 })), PayloadKind::Legacy); // 非正视为旧格式
         assert_eq!(payload_kind(&json!({ "__ts__": "x" })), PayloadKind::Legacy);
         assert_eq!(payload_kind(&json!({ "a": [] })), PayloadKind::Legacy);
@@ -344,22 +350,35 @@ mod tests {
     fn needs_upload_dual_clock() {
         let t = 1_700_000_000_000i64;
         // 未变更：不上传
-        assert!(!needs_upload(&SyncMeta::default(), t + 100_000, CRED_UPLOAD_DEBOUNCE_SECS));
+        assert!(!needs_upload(
+            &SyncMeta::default(),
+            t + 100_000,
+            CRED_UPLOAD_DEBOUNCE_SECS
+        ));
         // 已对齐：不上传
         assert!(!needs_upload(
-            &SyncMeta { change_at: Some(t), synced_at: Some(t) },
+            &SyncMeta {
+                change_at: Some(t),
+                synced_at: Some(t)
+            },
             t + 100_000,
             CRED_UPLOAD_DEBOUNCE_SECS
         ));
         // 未对齐但防抖窗口内：不上传（Desktop setTimeout 3s 的时钟等价语义）
         assert!(!needs_upload(
-            &SyncMeta { change_at: Some(t), synced_at: Some(t - 1000) },
+            &SyncMeta {
+                change_at: Some(t),
+                synced_at: Some(t - 1000)
+            },
             t + CRED_UPLOAD_DEBOUNCE_SECS * 1000 - 1,
             CRED_UPLOAD_DEBOUNCE_SECS
         ));
         // 未对齐且窗口过：上传
         assert!(needs_upload(
-            &SyncMeta { change_at: Some(t), synced_at: Some(t - 1000) },
+            &SyncMeta {
+                change_at: Some(t),
+                synced_at: Some(t - 1000)
+            },
             t + CRED_UPLOAD_DEBOUNCE_SECS * 1000,
             CRED_UPLOAD_DEBOUNCE_SECS
         ));
@@ -370,12 +389,24 @@ mod tests {
         assert_eq!(lww_decision(Some(200), 100), LwwDecision::SkipLocalNewer);
         assert_eq!(lww_decision(Some(100), 100), LwwDecision::ApplyReplace); // 相等应用
         assert_eq!(lww_decision(None, 100), LwwDecision::ApplyReplace);
-        let m = SyncMeta { change_at: Some(7), synced_at: Some(3) };
-        assert_eq!(mark_synced(&m), SyncMeta { change_at: Some(7), synced_at: Some(7) });
+        let m = SyncMeta {
+            change_at: Some(7),
+            synced_at: Some(3),
+        };
+        assert_eq!(
+            mark_synced(&m),
+            SyncMeta {
+                change_at: Some(7),
+                synced_at: Some(7)
+            }
+        );
         // 对齐云端时钟：changeAt 不推 now（防同步风暴）
         assert_eq!(
             align_synced(&m, Some(50)),
-            SyncMeta { change_at: Some(50), synced_at: Some(50) }
+            SyncMeta {
+                change_at: Some(50),
+                synced_at: Some(50)
+            }
         );
     }
 
@@ -389,20 +420,15 @@ mod tests {
         let ids: Vec<&str> = merged.iter().map(|e| e.account_id.as_str()).collect();
         assert_eq!(ids, vec!["a", "b", "c"]);
         // 同昵称去重：两条同昵称保留 boundAt 较新
-        let (_, removed) = dedupe_by_nickname(vec![entry("x", "李四", 100), entry("y", "李四", 200)]);
+        let (_, removed) =
+            dedupe_by_nickname(vec![entry("x", "李四", 100), entry("y", "李四", 200)]);
         assert_eq!(removed, 1);
     }
 
     #[test]
     fn stable_json_key_order_free() {
-        let m1 = BTreeMap::from([(
-            "p".into(),
-            vec![entry("a", "n", 1), entry("b", "n2", 2)],
-        )]);
-        let m2 = BTreeMap::from([(
-            "p".into(),
-            vec![entry("b", "n2", 2), entry("a", "n", 1)],
-        )]);
+        let m1 = BTreeMap::from([("p".into(), vec![entry("a", "n", 1), entry("b", "n2", 2)])]);
+        let m2 = BTreeMap::from([("p".into(), vec![entry("b", "n2", 2), entry("a", "n", 1)])]);
         assert_eq!(stable_ledger_json(&m1), stable_ledger_json(&m2));
     }
 }

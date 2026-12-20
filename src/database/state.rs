@@ -1,5 +1,6 @@
 use crate::database::migrations::run_migrations;
 use crate::database::schema::{configure_connection, ensure_base_schema};
+use crate::error::CoreError;
 use rusqlite::Connection;
 use std::fs;
 use std::path::Path;
@@ -14,7 +15,7 @@ pub struct DbState {
 impl DbState {
     // DbState
     /// 从数据库文件路径打开连接（替代桌面端的 `DbState::new(app_handle)`）。
-    pub fn new_from_path(db_path: &Path) -> Result<Self, String> {
+    pub fn new_from_path(db_path: &Path) -> Result<Self, CoreError> {
         if let Some(parent) = db_path.parent() {
             if !parent.exists() {
                 fs::create_dir_all(parent).map_err(|e| e.to_string())?;

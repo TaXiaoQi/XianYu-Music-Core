@@ -1,6 +1,7 @@
 //! 文件重命名：标签模板/规则模式批量重命名预览与执行。
 
 use super::*;
+use crate::error::CoreError;
 
 pub static TRACK_PREFIX_RE: OnceLock<Regex> = OnceLock::new();
 pub static SOURCE_PREFIX_RE: OnceLock<Regex> = OnceLock::new();
@@ -55,7 +56,10 @@ mod sanitize_filename_tests {
 
     #[test]
     fn replaces_all_invalid_chars() {
-        assert_eq!(sanitize_filename("a<b>c:d\"e/f\\g|h?i*j"), "a_b_c_d_e_f_g_h_i_j");
+        assert_eq!(
+            sanitize_filename("a<b>c:d\"e/f\\g|h?i*j"),
+            "a_b_c_d_e_f_g_h_i_j"
+        );
         assert_eq!(sanitize_filename("歌名: 第一版.mp3"), "歌名_ 第一版.mp3");
     }
 
@@ -189,7 +193,7 @@ pub fn preview_rename(
     // preview_rename
     root_path: String,
     config: RenameConfig,
-) -> Result<Vec<RenamePreview>, String> {
+) -> Result<Vec<RenamePreview>, CoreError> {
     let validated_root = path_validator::validate_path(&root_path, None)?;
     let root_path = validated_root.to_string_lossy().to_string();
     let mut results = Vec::new();
@@ -231,10 +235,12 @@ pub fn preview_rename(
 pub fn apply_rename(
     operations: Vec<RenameOperation>,
     allowed_roots: Option<&[PathBuf]>,
-) -> Result<u32, String> {
+) -> Result<u32, CoreError> {
     if let Some(roots) = allowed_roots {
         if roots.is_empty() {
-            return Err("音乐库为空，请先在音乐库中添加文件夹".to_string());
+            return Err(CoreError::from(
+                "音乐库为空，请先在音乐库中添加文件夹".to_string(),
+            ));
         }
     }
 

@@ -1,3 +1,4 @@
+use crate::error::CoreError;
 // music/files.rs - 文件操作功能
 
 use super::scanner::{apply_scan_changes, parse_song_from_file};
@@ -59,10 +60,10 @@ fn picture_mime_from_path(path: &Path) -> MimeType {
     }
 }
 
-fn write_song_info_tags(path_obj: &Path, payload: &SongInfoEditPayload) -> Result<(), String> {
+fn write_song_info_tags(path_obj: &Path, payload: &SongInfoEditPayload) -> Result<(), CoreError> {
     let title = payload.title.trim();
     if title.is_empty() {
-        return Err("歌名不能为空".to_string());
+        return Err(CoreError::from("歌名不能为空".to_string()));
     }
 
     super::tags::edit_tags(path_obj, |tagged_file| {
@@ -88,15 +89,15 @@ fn write_song_info_tags(path_obj: &Path, payload: &SongInfoEditPayload) -> Resul
         }
 
         if let Some(cover_path) = normalized_optional_text(payload.cover_path.clone()) {
-            let cover_path_obj = Path::new(&cover_path);
+            let cover_path_obj = path_validator::validate_path(&cover_path, None)?;
             if !cover_path_obj.is_file() {
-                return Err("选择的封面图片不存在".to_string());
+                return Err(CoreError::from("选择的封面图片不存在".to_string()));
             }
 
-            let image_bytes = fs::read(cover_path_obj).map_err(|e| e.to_string())?;
+            let image_bytes = fs::read(&cover_path_obj).map_err(|e| e.to_string())?;
             let picture = Picture::new_unchecked(
                 PictureType::CoverFront,
-                Some(picture_mime_from_path(cover_path_obj)),
+                Some(picture_mime_from_path(&cover_path_obj)),
                 None,
                 image_bytes,
             );
@@ -135,7 +136,7 @@ fn build_song_detail_from_file(path_obj: &Path, normalized_path: &str) -> SongDe
     detail
 }
 
-fn load_song_id(conn: &rusqlite::Connection, path: &str) -> Result<Option<i64>, String> {
+fn load_song_id(conn: &rusqlite::Connection, path: &str) -> Result<Option<i64>, CoreError> {
     conn.query_row(
         "SELECT id FROM songs WHERE path = ?1 LIMIT 1",
         params![path],
@@ -143,12 +144,13 @@ fn load_song_id(conn: &rusqlite::Connection, path: &str) -> Result<Option<i64>, 
     )
     .optional()
     .map_err(|e| e.to_string())
+    .map_err(CoreError::from)
 }
 
 fn sync_moved_song_paths(
     conn: &mut rusqlite::Connection,
     moved_paths: &[(String, String)],
-) -> Result<(), String> {
+) -> Result<(), CoreError> {
     if moved_paths.is_empty() {
         return Ok(());
     }
@@ -173,22 +175,26 @@ fn sync_moved_song_paths(
         }
     }
 
-    tx.commit().map_err(|e| e.to_string())
+    tx.commit()
+        .map_err(|e| e.to_string())
+        .map_err(CoreError::from)
 }
 
 pub fn save_song_info(
     conn: &mut rusqlite::Connection,
     path: String,
     payload: SongInfoEditPayload,
-) -> Result<String, String> {
+) -> Result<String, CoreError> {
     if is_remote_uri(&path) {
-        return Err("远程歌曲暂不支持直接编辑文件标签".to_string());
+        return Err(CoreError::from(
+            "远程歌曲暂不支持直接编辑文件标签".to_string(),
+        ));
     }
 
     let normalized_path = normalize_path(&path);
     let path_obj = Path::new(&path);
     if !path_obj.is_file() {
-        return Err("歌曲文件不存在".to_string());
+        return Err(CoreError::from("歌曲文件不存在".to_string()));
     }
 
     let existing_song_id = load_song_id(conn, &normalized_path)?;
@@ -216,7 +222,9 @@ pub fn save_song_info(
     detail.file_size = Some(song.file_size);
 
     let result = SaveSongInfoResponse { song, detail };
-    serde_json::to_string(&result).map_err(|e| e.to_string())
+    serde_json::to_string(&result)
+        .map_err(|e| e.to_string())
+        .map_err(CoreError::from)
 }
 
 fn get_song_background_dir(song_backgrounds_root: &Path) -> PathBuf {
@@ -232,12 +240,12 @@ pub fn save_song_background(
     song_backgrounds_root: &Path,
     song_path: String,
     background_path: String,
-) -> Result<String, String> {
+) -> Result<String, CoreError> {
     let normalized_song_path = normalize_path(&song_path);
 
     let src_path = Path::new(&background_path);
     if !src_path.is_file() {
-        return Err("背景图片文件不存在".to_string());
+        return Err(CoreError::from("背景图片文件不存在".to_string()));
     }
 
     let bg_dir = get_song_background_dir(song_backgrounds_root);
@@ -263,7 +271,7 @@ pub fn save_song_background(
 pub fn get_song_background(
     conn: &rusqlite::Connection,
     song_path: String,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, CoreError> {
     let normalized_song_path = normalize_path(&song_path);
     let result: Option<String> = conn
         .query_row(
@@ -286,7 +294,7 @@ pub fn clear_song_background(
     conn: &rusqlite::Connection,
     song_backgrounds_root: &Path,
     song_path: String,
-) -> Result<(), String> {
+) -> Result<(), CoreError> {
     let normalized_song_path = normalize_path(&song_path);
     let bg_path: Option<String> = conn
         .query_row(
@@ -311,7 +319,7 @@ pub fn clear_song_background(
     Ok(())
 }
 
-pub fn get_song_detail(conn: &rusqlite::Connection, path: String) -> Result<String, String> {
+pub fn get_song_detail(conn: &rusqlite::Connection, path: String) -> Result<String, CoreError> {
     let normalized_path = normalize_path(&path);
     let path_obj = Path::new(&path);
     let mut detail = SongDetail {
@@ -374,17 +382,19 @@ pub fn get_song_detail(conn: &rusqlite::Connection, path: String) -> Result<Stri
         }
     }
 
-    serde_json::to_string(&detail).map_err(|e| e.to_string())
+    serde_json::to_string(&detail)
+        .map_err(|e| e.to_string())
+        .map_err(CoreError::from)
 }
 
 pub fn batch_move_music_files(
     conn: &mut rusqlite::Connection,
     paths: Vec<String>,
     target_folder: String,
-) -> Result<String, String> {
+) -> Result<String, CoreError> {
     let validated_target = path_validator::validate_path(&target_folder, None)?;
     if !validated_target.exists() || !validated_target.is_dir() {
-        return Err("目标文件夹不存在".to_string());
+        return Err(CoreError::from("目标文件夹不存在".to_string()));
     }
     let mut moved_paths: Vec<(String, String)> = Vec::new();
     for path_str in paths {
@@ -412,18 +422,20 @@ pub fn batch_move_music_files(
             .map(|(old_path, new_path)| MovedMusicFilePath { old_path, new_path })
             .collect(),
     };
-    serde_json::to_string(&result).map_err(|e| e.to_string())
+    serde_json::to_string(&result)
+        .map_err(|e| e.to_string())
+        .map_err(CoreError::from)
 }
 
 pub fn move_music_file(
     conn: &mut rusqlite::Connection,
     old_path: String,
     new_path: String,
-) -> Result<(), String> {
+) -> Result<(), CoreError> {
     let validated_src = path_validator::validate_path(&old_path, None)?;
     let validated_dest = path_validator::validate_path(&new_path, None)?;
     if !validated_src.exists() {
-        return Err("源文件不存在".to_string());
+        return Err(CoreError::from("源文件不存在".to_string()));
     }
     if let Some(parent) = validated_dest.parent() {
         if !parent.exists() {
@@ -436,26 +448,30 @@ pub fn move_music_file(
     sync_moved_song_paths(conn, &[(normalized_old_path, normalized_new_path)])
 }
 
-pub fn delete_music_file(path: String) -> Result<(), String> {
+pub fn delete_music_file(path: String) -> Result<(), CoreError> {
     let validated_path = path_validator::validate_path(&path, None)?;
-    fs::remove_file(validated_path).map_err(|e| e.to_string())
+    fs::remove_file(validated_path)
+        .map_err(|e| e.to_string())
+        .map_err(CoreError::from)
 }
 
-pub fn delete_folder(path: String) -> Result<(), String> {
+pub fn delete_folder(path: String) -> Result<(), CoreError> {
     let validated_path = path_validator::validate_path(&path, None)?;
-    fs::remove_dir_all(validated_path).map_err(|e| e.to_string())
+    fs::remove_dir_all(validated_path)
+        .map_err(|e| e.to_string())
+        .map_err(CoreError::from)
 }
 
-pub fn create_folder(parent_path: String, folder_name: String) -> Result<String, String> {
+pub fn create_folder(parent_path: String, folder_name: String) -> Result<String, CoreError> {
     let sanitized_name = path_validator::sanitize_filename_component(folder_name.trim())?;
     let validated_parent = path_validator::validate_path(&parent_path, None)?;
     if !validated_parent.exists() || !validated_parent.is_dir() {
-        return Err("Parent folder does not exist".to_string());
+        return Err(CoreError::from("Parent folder does not exist".to_string()));
     }
 
     let new_folder_path = validated_parent.join(&sanitized_name);
     if new_folder_path.exists() {
-        return Err("Folder already exists".to_string());
+        return Err(CoreError::from("Folder already exists".to_string()));
     }
 
     fs::create_dir(&new_folder_path).map_err(|e| e.to_string())?;
@@ -467,13 +483,13 @@ pub fn move_file_to_folder(
     conn: &mut rusqlite::Connection,
     source_path: String,
     target_folder: String,
-) -> Result<(), String> {
+) -> Result<(), CoreError> {
     let source = Path::new(&source_path);
     let filename = source.file_name().ok_or("Invalid source filename")?;
     let target = Path::new(&target_folder).join(filename);
 
     if target.exists() {
-        return Err("Target file already exists".to_string());
+        return Err(CoreError::from("Target file already exists".to_string()));
     }
 
     fs::rename(source, &target).map_err(|e| e.to_string())?;
@@ -501,13 +517,13 @@ pub fn save_artist_avatar(
     artist_id: i64,
     image_path: String,
     write_to_tags: bool,
-) -> Result<String, String> {
+) -> Result<String, CoreError> {
     use sha2::{Digest, Sha256};
     use std::io::{Read, Seek};
 
     let path = Path::new(&image_path);
     if !path.exists() {
-        return Err("Image file does not exist".to_string());
+        return Err(CoreError::from("Image file does not exist".to_string()));
     }
 
     let mut file = fs::File::open(path).map_err(|e| format!("Failed to open image file: {}", e))?;
@@ -517,7 +533,7 @@ pub fn save_artist_avatar(
         .map_err(|e| format!("Failed to read image header: {}", e))?;
 
     if bytes_read < 3 {
-        return Err("Invalid image file: too short".to_string());
+        return Err(CoreError::from("Invalid image file: too short".to_string()));
     }
 
     let ext = if header[..3] == [0xFF, 0xD8, 0xFF] {
@@ -527,7 +543,9 @@ pub fn save_artist_avatar(
     } else if bytes_read >= 12 && &header[0..4] == b"RIFF" && &header[8..12] == b"WEBP" {
         "webp"
     } else {
-        return Err("Unsupported image format. Only JPEG, PNG, and WEBP are allowed.".to_string());
+        return Err(CoreError::from(
+            "Unsupported image format. Only JPEG, PNG, and WEBP are allowed.".to_string(),
+        ));
     };
 
     file.seek(std::io::SeekFrom::Start(0))
@@ -586,10 +604,8 @@ pub fn save_artist_avatar(
             .map_err(|e| e.to_string())?;
 
         let mut items = Vec::new();
-        for r in rows {
-            if let Ok(item) = r {
-                items.push(item);
-            }
+        for item in rows.flatten() {
+            items.push(item);
         }
 
         if !items.is_empty() {
@@ -660,5 +676,7 @@ pub fn save_artist_avatar(
         avatar_path: target_path_str,
         task_id: None,
     };
-    serde_json::to_string(&result).map_err(|e| e.to_string())
+    serde_json::to_string(&result)
+        .map_err(|e| e.to_string())
+        .map_err(CoreError::from)
 }

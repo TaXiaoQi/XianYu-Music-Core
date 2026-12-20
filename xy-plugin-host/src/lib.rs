@@ -16,5 +16,6 @@
 //! 各端宿主差异（app_data 路径、凭证存储等）由调用方注入，本 crate 保持
 //! 与端框架无关。
 
+pub mod error;
 pub mod plugin_host;
 pub mod ssrf;

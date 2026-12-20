@@ -89,7 +89,10 @@ mod tests {
         let url = netease_pic_id_to_url("123456");
         assert!(url.starts_with("https://p1.music.126.net/"));
         assert!(url.ends_with("/123456.jpg"));
-        assert_eq!(netease_pic_id_to_url("123456"), netease_pic_id_to_url("123456"));
+        assert_eq!(
+            netease_pic_id_to_url("123456"),
+            netease_pic_id_to_url("123456")
+        );
     }
 
     #[test]

@@ -60,7 +60,7 @@ pub enum DominantScript {
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
-#[allow(dead_code)]
+#[allow(dead_code, reason = "跨端兼容/保留接口：供宿主薄壳或后续功能使用")]
 pub enum LyricTrackRole {
     Main,
     Translation,
@@ -74,7 +74,7 @@ pub enum LyricTrackRole {
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
-#[allow(dead_code)]
+#[allow(dead_code, reason = "跨端兼容/保留接口：供宿主薄壳或后续功能使用")]
 pub enum LyricTimingMode {
     Line,
     Word,

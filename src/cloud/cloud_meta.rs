@@ -1,3 +1,4 @@
+use crate::error::CoreError;
 // 云端曲目内嵌元数据头部预探（自桌面端 src-tauri/src/player/cloud_meta.rs 移植）。
 //
 // 网盘列表/播放接口不返回内嵌标签：按直链 Range 拉头 2MB，用 lofty 渐进解析
@@ -20,7 +21,6 @@ use crate::music::covers;
 use crate::music::tags::{
     extract_embedded_lyrics, find_embedded_picture, read_tagged_file_from_path,
 };
-use crate::security::ssrf;
 
 /// 头部拉取上限：探针只读头部标签，拿不到就放弃（不打扰播放）。
 const HEAD_RANGE_BYTES: u64 = 2 * 1024 * 1024;
@@ -115,7 +115,7 @@ pub fn index_lookup(data_dir: &Path, cloud_path: &str) -> Option<CloudTrackMetaP
 
 /// 探测诊断日志：落盘排查（超 1MB 重建），只记主机名等脱敏信息。
 fn probe_log(data_dir: &Path, line: &str) {
-    eprintln!("{line}");
+    log::warn!("{line}");
     let path = data_dir.join("cloud_meta_probe.log");
     if let Ok(meta) = std::fs::metadata(&path) {
         if meta.len() > 1_000_000 {
@@ -153,7 +153,7 @@ pub async fn probe_head(
     headers: Option<&HashMap<String, String>>,
     cloud_path: &str,
     duration_hint: u32,
-) -> Result<CloudTrackMetaPayload, String> {
+) -> Result<CloudTrackMetaPayload, CoreError> {
     // 索引命中：不碰网络直接返回
     if let Some(hit) = index_lookup(data_dir, cloud_path) {
         probe_log(
@@ -175,9 +175,9 @@ pub async fn probe_head(
             host = url_host(url)
         ),
     );
-    ssrf::validate_url_ip_literal(url)?;
+    crate::security::ssrf::validate_outbound_url_strict(url).await?;
 
-    let client = reqwest::Client::builder()
+    let client = crate::security::ssrf::outbound_client_builder(true)
         // 移动网速下慢 CDN 拉 2MB 需要余量（超时表现为 chunk 阶段
         // "error decoding response body"，修复解析后渐进 break 通常远快于此）。
         // 实测阿里非会员无 cdn_url，手机到 dl1 断流级 <3KB/s：128KB 首个
@@ -223,7 +223,7 @@ pub async fn probe_head(
                 url_host(url)
             ),
         );
-        return Err(format!("直链被拒 status={status}"));
+        return Err(CoreError::from(format!("直链被拒 status={status}")));
     }
 
     // 流式下载 + 渐进解析：FLAC/ID3 标签在文件头，每到检查点就试解析，
@@ -270,7 +270,7 @@ pub async fn probe_head(
                 url_host(url)
             ),
         );
-        return Err("响应为空".to_string());
+        return Err(CoreError::from("响应为空".to_string()));
     }
     let payload = emitted.take().or_else(|| {
         extract_head_bytes(
@@ -312,7 +312,7 @@ pub async fn probe_head(
                     acc.len()
                 ),
             );
-            Err("解析无收获".to_string())
+            Err(CoreError::from("解析无收获".to_string()))
         }
     }
 }
@@ -444,14 +444,16 @@ fn extract_meta(
 // api 层入参解析辅助（headers_json: "" 或字符串键值对 JSON object）
 // ---------------------------------------------------------------------------
 
-pub fn parse_headers_json(headers_json: &str) -> Result<Option<HashMap<String, String>>, String> {
+pub fn parse_headers_json(
+    headers_json: &str,
+) -> Result<Option<HashMap<String, String>>, CoreError> {
     let s = headers_json.trim();
     if s.is_empty() {
         return Ok(None);
     }
     let v: Value = serde_json::from_str(s).map_err(|e| format!("headers 解析失败: {e}"))?;
     let Some(obj) = v.as_object() else {
-        return Err("headers 必须是 JSON object".to_string());
+        return Err(CoreError::from("headers 必须是 JSON object".to_string()));
     };
     let mut map = HashMap::new();
     for (k, val) in obj {
@@ -465,32 +467,5 @@ pub fn parse_headers_json(headers_json: &str) -> Result<Option<HashMap<String, S
 
 /// 事件名与负载的单测锚点（防字段漂移，对齐桌面 payload 形态）。
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn payload_serializes_camel_case() {
-        let payload = CloudTrackMetaPayload {
-            cloud_path: "cloud://a/_/x".into(),
-            url: "https://example.com/f.mp3".into(),
-            lyrics_raw: Some("[00:00.00]hi".into()),
-            cover_path: Some("/data/covers/x.jpg".into()),
-            duration_secs: Some(238),
-        };
-        let j = serde_json::to_value(&payload).unwrap();
-        assert!(j.get("cloudPath").is_some());
-        assert!(j.get("lyricsRaw").is_some());
-        assert!(j.get("coverPath").is_some());
-        assert!(j.get("durationSecs").is_some());
-    }
-
-    #[test]
-    fn headers_json_parse() {
-        assert!(parse_headers_json("").unwrap().is_none());
-        let m = parse_headers_json(r#"{"User-Agent":"ua1","Referer":"r1"}"#)
-            .unwrap()
-            .unwrap();
-        assert_eq!(m.get("User-Agent").map(String::as_str), Some("ua1"));
-        assert!(parse_headers_json("[]").is_err());
-    }
-}
+#[path = "cloud_meta_tests.rs"]
+mod tests;

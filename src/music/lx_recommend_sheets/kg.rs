@@ -1,6 +1,7 @@
 //! 酷狗（kg）推荐歌单：getSpecial 标签目录与分页 + 每日推荐合并。
 
 use super::*;
+use crate::error::CoreError;
 
 use crate::music::lx_search::{build_kugou_cover_url, http_post_json};
 
@@ -22,7 +23,7 @@ fn kg_sheets_url(sort_id: &str, category_id: &str, page: u32) -> String {
     )
 }
 
-pub async fn kg_tags() -> Result<LxRecommendTagsResult, String> {
+pub async fn kg_tags() -> Result<LxRecommendTagsResult, CoreError> {
     let data = tokio::time::timeout(
         Duration::from_secs(6),
         http_get_json(
@@ -87,7 +88,7 @@ pub async fn kg_tags() -> Result<LxRecommendTagsResult, String> {
 pub async fn kg_sheets_by_tag(
     tag_id: &str,
     page: u32,
-) -> Result<LxRecommendSheetsResult, String> {
+) -> Result<LxRecommendSheetsResult, CoreError> {
     // 档位 tagId（3/5/6/7/8）走 sortId，其余为具体标签 categoryId；空串 = 默认推荐
     let (sort_id, category_id) = if ["3", "5", "6", "7", "8"].contains(&tag_id) {
         (tag_id, "")
@@ -118,7 +119,7 @@ async fn kg_fetch_special(
     sort_id: &str,
     category_id: &str,
     page: u32,
-) -> Result<Vec<LxRecommendSheet>, String> {
+) -> Result<Vec<LxRecommendSheet>, CoreError> {
     let url = kg_sheets_url(sort_id, category_id, page);
     let data = tokio::time::timeout(Duration::from_secs(8), http_get_json(&url, &[]))
         .await
@@ -151,7 +152,7 @@ fn kg_sheet_from_value(s: &serde_json::Value) -> LxRecommendSheet {
 
 /// 每日推荐歌单：官方 pc 客户端固定参数（与 Baka 插件一致）；接口校验失败时
 /// 返回空列表（error_code），仅作 page1 默认推荐的增量合并，失败不影响主列表。
-async fn kg_everyday_rec() -> Result<Vec<LxRecommendSheet>, String> {
+async fn kg_everyday_rec() -> Result<Vec<LxRecommendSheet>, CoreError> {
     let body = serde_json::json!({
         "appid": 1001,
         "clienttime": std::time::SystemTime::now()

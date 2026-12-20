@@ -3,6 +3,7 @@
 //! - 发送端（DMC）：SSDP 搜索渲染器 → 本机媒体服务包装直链/本地文件 → AVTransport SOAP 控制。
 //! - 接收端（DMR）：SSDP alive 广播 + AVTransport SOAP 端点 → 指令交给宿主播放器（`DmrHost`）。
 
+use crate::error::CoreError;
 pub mod discovery;
 pub mod dmr;
 pub mod httpd;
@@ -116,7 +117,7 @@ impl DlnaCore {
     }
 
     /// 惰性启动本机媒体/DMR 服务，返回实际端口。
-    pub async fn ensure_httpd(&self) -> Result<u16, String> {
+    pub async fn ensure_httpd(&self) -> Result<u16, CoreError> {
         let cur = self.httpd_port.load(Ordering::SeqCst) as u16;
         if cur != 0 {
             return Ok(cur);
@@ -145,7 +146,12 @@ impl DlnaCore {
     /// 解析 httpd 媒体 URL（/media/{token}）为注册载荷。
     /// 桌面渲染器 LoadUri 落地本地播放用：控制点推来的 res URL 回查本地文件/直链。
     pub fn resolve_media_token(&self, uri: &str) -> Option<MediaPayload> {
-        let token = uri.split("/media/").nth(1)?.split(['/', '?']).next()?.to_string();
+        let token = uri
+            .split("/media/")
+            .nth(1)?
+            .split(['/', '?'])
+            .next()?
+            .to_string();
         self.registry.get(&token).map(|entry| entry.payload)
     }
 
@@ -162,7 +168,7 @@ impl DlnaCore {
         artist: &str,
         album: &str,
         duration_ms: u64,
-    ) -> Result<CastMediaInfo, String> {
+    ) -> Result<CastMediaInfo, CoreError> {
         let port = self.ensure_httpd().await?;
         let base = net_util::lan_base_url(port);
 
@@ -221,22 +227,22 @@ impl DlnaCore {
         })
     }
 
-    pub async fn cast_play(&self, dev: &DlnaDevice) -> Result<(), String> {
+    pub async fn cast_play(&self, dev: &DlnaDevice) -> Result<(), CoreError> {
         self.simple_avt(dev, "Play", "<InstanceID>0</InstanceID><Speed>1</Speed>")
             .await
     }
 
-    pub async fn cast_pause(&self, dev: &DlnaDevice) -> Result<(), String> {
+    pub async fn cast_pause(&self, dev: &DlnaDevice) -> Result<(), CoreError> {
         self.simple_avt(dev, "Pause", "<InstanceID>0</InstanceID>")
             .await
     }
 
-    pub async fn cast_stop(&self, dev: &DlnaDevice) -> Result<(), String> {
+    pub async fn cast_stop(&self, dev: &DlnaDevice) -> Result<(), CoreError> {
         self.simple_avt(dev, "Stop", "<InstanceID>0</InstanceID>")
             .await
     }
 
-    pub async fn cast_seek(&self, dev: &DlnaDevice, secs: f64) -> Result<(), String> {
+    pub async fn cast_seek(&self, dev: &DlnaDevice, secs: f64) -> Result<(), CoreError> {
         let target = soap::format_upnp_time(secs);
         self.simple_avt(
             dev,
@@ -246,7 +252,7 @@ impl DlnaCore {
         .await
     }
 
-    pub async fn cast_set_volume(&self, dev: &DlnaDevice, percent: u8) -> Result<(), String> {
+    pub async fn cast_set_volume(&self, dev: &DlnaDevice, percent: u8) -> Result<(), CoreError> {
         let Some(rcs) = dev.rcs_control_url.clone() else {
             return Ok(()); // 设备不支持音量控制则静默跳过
         };
@@ -266,7 +272,7 @@ impl DlnaCore {
     }
 
     /// 查询电视端播放状态（GetPositionInfo + GetTransportInfo）。
-    pub async fn cast_get_state(&self, dev: &DlnaDevice) -> Result<CastTransportState, String> {
+    pub async fn cast_get_state(&self, dev: &DlnaDevice) -> Result<CastTransportState, CoreError> {
         let avt = dev
             .avt_control_url
             .clone()
@@ -306,7 +312,12 @@ impl DlnaCore {
         })
     }
 
-    async fn simple_avt(&self, dev: &DlnaDevice, action: &str, inner: &str) -> Result<(), String> {
+    async fn simple_avt(
+        &self,
+        dev: &DlnaDevice,
+        action: &str,
+        inner: &str,
+    ) -> Result<(), CoreError> {
         let avt = dev
             .avt_control_url
             .clone()
@@ -329,7 +340,7 @@ impl DlnaCore {
         &self,
         cfg: RendererConfig,
         host: Arc<dyn DmrHost>,
-    ) -> Result<u16, String> {
+    ) -> Result<u16, CoreError> {
         let port = self.ensure_httpd().await?;
         // 停掉旧会话（幂等）。
         self.disable_renderer().await;
@@ -438,60 +449,5 @@ fn build_didl(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// 回归：ensure_httpd 返回后监听必须仍存活。曾经 HttpServer（持有优雅停机
-    /// Sender）在 ensure_httpd 末尾被 drop，graceful shutdown 立即触发，监听
-    /// 秒死，渲染器与投放媒体伺服整体不可用（DOA bug）。
-    #[tokio::test]
-    async fn ensure_httpd_keeps_listener_alive() {
-        let core = DlnaCore::shared();
-        let port = core.ensure_httpd().await.expect("httpd should bind");
-        // 给潜在的错误 shutdown 路径留出跑完的时间窗
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        let resp = reqwest::get(format!("http://127.0.0.1:{port}/dlna/desc.xml"))
-            .await
-            .expect("listener must still be alive after ensure_httpd returns");
-        assert_eq!(resp.status(), reqwest::StatusCode::NOT_FOUND);
-    }
-
-    #[test]
-    fn didl_contains_metadata() {
-        let d = build_didl(
-            "http://1.2.3.4/media/t",
-            Some("http://1.2.3.4/media/cover/t"),
-            Some("http://1.2.3.4/media/lyric/t"),
-            "歌名<A>",
-            "歌手",
-            "专辑",
-            "0:03:21",
-        );
-        assert!(d.contains("object.item.audioItem.musicTrack"));
-        assert!(d.contains("歌名&lt;A&gt;"));
-        assert!(d.contains("duration=\"0:03:21\""));
-        assert!(d.contains("albumArtURI"));
-        assert!(d.contains("<xianyu:lyric>http://1.2.3.4/media/lyric/t</xianyu:lyric>"));
-    }
-
-    #[test]
-    fn didl_without_cover() {
-        let d = build_didl("http://x", None, None, "t", "a", "b", "0:00:30");
-        assert!(!d.contains("albumArtURI"));
-        assert!(!d.contains("xianyu:lyric>http"));
-    }
-
-    #[test]
-    fn didl_lyric_escaped() {
-        let d = build_didl(
-            "http://x",
-            None,
-            Some("http://x/media/lyric/a<b>&c"),
-            "t",
-            "a",
-            "b",
-            "0:00:30",
-        );
-        assert!(d.contains("http://x/media/lyric/a&lt;b&gt;&amp;c"));
-    }
-}
+#[path = "mod_tests.rs"]
+mod tests;

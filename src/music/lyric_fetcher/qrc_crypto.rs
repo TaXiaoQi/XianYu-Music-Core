@@ -1,6 +1,7 @@
 //! QRC 歌词解密：3DES + hex/base64 工具，自桌面端 lxLyricFetcher 移植。
 
 use super::*;
+use crate::error::CoreError;
 
 pub fn hex_to_bytes(hex: &str) -> Vec<u8> {
     let hex = hex.trim();
@@ -16,12 +17,12 @@ pub fn is_valid_base64(s: &str) -> bool {
     }
     s.bytes()
         .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=')
-        && s.len() % 4 == 0
+        && s.len().is_multiple_of(4)
 }
 
 pub fn pad_base64(input: &str) -> String {
     let mut s = input.to_string();
-    while s.len() % 4 != 0 {
+    while !s.len().is_multiple_of(4) {
         s.push('=');
     }
     s
@@ -332,7 +333,7 @@ pub fn des_crypt(input: &[u8], key: &[[u8; 6]; 16]) -> [u8; 8] {
         s1 = des_f(s1, &key[idx]) ^ s0;
         s0 = prev_s1;
     }
-    s0 = des_f(s1, &key[15]) ^ s0;
+    s0 ^= des_f(s1, &key[15]);
     inverse_permutation(s0, s1)
 }
 
@@ -392,14 +393,14 @@ const QRC_KEY3: &[u8; 8] = b"!@#)(*$%";
 /// 解密插件/原生接口返回的 QQ QRC 加密歌词密文（hex）。
 /// 算法与 BakaMusic 一致：D(KEY1) -> E(KEY2) -> D(KEY3) 三段自定义 DES，
 /// 产物为标准 zlib 流（老密文偶见 sync-flush/裸 deflate 变体，保留多路尝试）。
-pub fn qrc_decrypt(encrypted_hex: &str) -> Result<String, String> {
+pub fn qrc_decrypt(encrypted_hex: &str) -> Result<String, CoreError> {
     let encrypted_hex = encrypted_hex.trim();
-    if encrypted_hex.is_empty() || encrypted_hex.len() % 2 != 0 {
-        return Err("Invalid hex data".to_string());
+    if encrypted_hex.is_empty() || !encrypted_hex.len().is_multiple_of(2) {
+        return Err(CoreError::from("Invalid hex data".to_string()));
     }
     let mut encrypted_bytes = hex_to_bytes(encrypted_hex);
     if encrypted_bytes.is_empty() {
-        return Err("No data to decrypt".to_string());
+        return Err(CoreError::from("No data to decrypt".to_string()));
     }
 
     // mode: 0 = 解密（schedule 逆序生成），1 = 加密
@@ -419,18 +420,21 @@ pub fn qrc_decrypt(encrypted_hex: &str) -> Result<String, String> {
 
     // 解压：正确密钥下产物为标准 zlib 流（BakaMusic 用 pako.inflate），
     // 保留多格式尝试兜底老变体
-    for attempt in [
+    for bytes in [
         decompress_zlib_to_bytes(&encrypted_bytes),
         decompress_zlib_sync_flush(&encrypted_bytes),
         decompress_deflate_to_bytes(&encrypted_bytes),
         decompress_zlib_to_bytes_skip_header(&encrypted_bytes),
         decompress_gzip_to_bytes(&encrypted_bytes),
-    ] {
-        if let Ok(bytes) = attempt {
-            if !bytes.is_empty() {
-                return String::from_utf8(bytes).map_err(|e| e.to_string());
-            }
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !bytes.is_empty() {
+            return String::from_utf8(bytes)
+                .map_err(|e| e.to_string())
+                .map_err(CoreError::from);
         }
     }
-    Err("decompression failed".to_string())
+    Err(CoreError::from("decompression failed".to_string()))
 }

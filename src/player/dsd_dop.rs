@@ -13,6 +13,7 @@
 //! - DSD256(11.2896M) → 1.4112 MHz
 //! 24-bit 容器中：低字节 = DSD 数据字节，中字节 = 0，高字节 = 标记 0x05/0xFA 交替。
 
+use crate::error::CoreError;
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 
@@ -63,7 +64,7 @@ impl DsdInfo {
 
 /// DSD 率 → DoP PCM 采样率（每个通道每帧 8 个 DSD bit）。
 pub fn dop_pcm_rate(dsd_rate: u32) -> Option<u32> {
-    if dsd_rate == 0 || dsd_rate % 8 != 0 {
+    if dsd_rate == 0 || !dsd_rate.is_multiple_of(8) {
         return None;
     }
     Some(dsd_rate / 8)
@@ -93,14 +94,14 @@ fn read_u64_be(buf: &[u8]) -> u64 {
 /// fmt 负载（52 字节，@fmt+12 起点）各字段偏移：
 /// 0:format_version  4:format_id  8:channel_type  12:channel_num
 /// 16:sampling_freq  20:bits_per_sample  24:sample_count(u64)  32:block_size(u64)  40:reserved
-pub fn parse_dsf_info(path: &str) -> Result<DsdInfo, String> {
+pub fn parse_dsf_info(path: &str) -> Result<DsdInfo, CoreError> {
     let mut file = File::open(path).map_err(|e| e.to_string())?;
 
     let mut magic = [0u8; 4];
     file.read_exact(&mut magic)
         .map_err(|_| "not a DSD file".to_string())?;
     if &magic != b"DSD " {
-        return Err("not DSF".to_string());
+        return Err(CoreError::from("not DSF".to_string()));
     }
 
     // 跳过 DSD chunk 剩余 24 字节（size + file_size + metadata_offset），
@@ -122,14 +123,14 @@ pub fn parse_dsf_info(path: &str) -> Result<DsdInfo, String> {
     loop {
         let mut hdr = [0u8; 12];
         if file.read_exact(&mut hdr).is_err() {
-            return Err("missing data chunk".to_string());
+            return Err(CoreError::from("missing data chunk".to_string()));
         }
         let chunk_id = &hdr[0..4];
         let chunk_size = read_u64_le(&hdr[4..12]);
 
         if chunk_id == b"fmt " {
             if chunk_size < 52 {
-                return Err("invalid DSF fmt size".to_string());
+                return Err(CoreError::from("invalid DSF fmt size".to_string()));
             }
             // fmt 负载 = chunk_size(52) - 8 字节块头 = 44 字节；
             // 此前误读 52 字节会吞掉 data 块头，导致后续解析失败。
@@ -160,12 +161,12 @@ pub fn parse_dsf_info(path: &str) -> Result<DsdInfo, String> {
             file.seek(SeekFrom::Current((chunk_size - 12) as i64))
                 .map_err(|e| e.to_string())?;
         } else {
-            return Err("unknown chunk".to_string());
+            return Err(CoreError::from("unknown chunk".to_string()));
         }
     }
 
     if channels == 0 || dsd_rate == 0 || block_size == 0 {
-        return Err("invalid DSF fmt".to_string());
+        return Err(CoreError::from("invalid DSF fmt".to_string()));
     }
 
     Ok(DsdInfo {
@@ -184,14 +185,14 @@ pub fn parse_dsf_info(path: &str) -> Result<DsdInfo, String> {
 ///
 /// FRM8 → FVER / PROP(SND: FS + CHNL + CMPR) / DSD
 /// DFF 数据按 Clustered Frame 逐字节交错：CH0 CH1 CH0 CH1 ...
-pub fn parse_dff_info(path: &str) -> Result<DsdInfo, String> {
+pub fn parse_dff_info(path: &str) -> Result<DsdInfo, CoreError> {
     let mut file = File::open(path).map_err(|e| e.to_string())?;
 
     let mut magic = [0u8; 4];
     file.read_exact(&mut magic)
         .map_err(|_| "not a DSD file".to_string())?;
     if &magic != b"FRM8" {
-        return Err("not DFF (expected FRM8 magic)".to_string());
+        return Err(CoreError::from("not DFF (expected FRM8 magic)".to_string()));
     }
 
     let mut frm8_size_buf = [0u8; 8];
@@ -203,7 +204,9 @@ pub fn parse_dff_info(path: &str) -> Result<DsdInfo, String> {
     file.read_exact(&mut form_type)
         .map_err(|_| "bad form type".to_string())?;
     if &form_type != b"DSD " {
-        return Err("not DSDIFF (form type is not DSD)".to_string());
+        return Err(CoreError::from(
+            "not DSDIFF (form type is not DSD)".to_string(),
+        ));
     }
 
     let frm8_data_end = 12 + frm8_size;
@@ -299,7 +302,9 @@ pub fn parse_dff_info(path: &str) -> Result<DsdInfo, String> {
     }
 
     if channels == 0 || dsd_rate == 0 || data_size == 0 {
-        return Err("invalid DFF: missing required PROP or DSD chunks".to_string());
+        return Err(CoreError::from(
+            "invalid DFF: missing required PROP or DSD chunks".to_string(),
+        ));
     }
 
     Ok(DsdInfo {
@@ -315,7 +320,7 @@ pub fn parse_dff_info(path: &str) -> Result<DsdInfo, String> {
 }
 
 /// 统一 DSD 文件解析入口：根据 magic 自动分派 DSF 或 DFF。
-pub fn parse_dsd_info(path: &str) -> Result<DsdInfo, String> {
+pub fn parse_dsd_info(path: &str) -> Result<DsdInfo, CoreError> {
     let mut file = File::open(path).map_err(|e| e.to_string())?;
     let mut magic = [0u8; 4];
     file.read_exact(&mut magic)
@@ -325,7 +330,9 @@ pub fn parse_dsd_info(path: &str) -> Result<DsdInfo, String> {
     match &magic {
         b"DSD " => parse_dsf_info(path),
         b"FRM8" => parse_dff_info(path),
-        _ => Err("not a DSD file (expected DSD or FRM8 magic)".to_string()),
+        _ => Err(CoreError::from(
+            "not a DSD file (expected DSD or FRM8 magic)".to_string(),
+        )),
     }
 }
 
@@ -352,7 +359,7 @@ pub struct DopStreamSource {
 }
 
 impl DopStreamSource {
-    pub fn open(path: &str, info: &DsdInfo) -> Result<Self, String> {
+    pub fn open(path: &str, info: &DsdInfo) -> Result<Self, CoreError> {
         let mut file = File::open(path).map_err(|e| e.to_string())?;
         file.seek(SeekFrom::Start(info.data_offset))
             .map_err(|e| e.to_string())?;
@@ -382,7 +389,7 @@ impl DopStreamSource {
         })
     }
 
-    fn load_block(&mut self) -> Result<bool, String> {
+    fn load_block(&mut self) -> Result<bool, CoreError> {
         if self.data_remaining == 0 {
             return Ok(false);
         }
@@ -417,7 +424,11 @@ impl DopStreamSource {
 
     /// 产出至多 `max_frames` 个 DoP 帧到 `out`（每帧 `channels × 3` 字节），
     /// 返回实际产出的帧数；流结束时返回的帧数 < `max_frames`。
-    pub fn next_frames(&mut self, out: &mut Vec<u8>, max_frames: usize) -> Result<usize, String> {
+    pub fn next_frames(
+        &mut self,
+        out: &mut Vec<u8>,
+        max_frames: usize,
+    ) -> Result<usize, CoreError> {
         let mut produced = 0usize;
         while produced < max_frames {
             if self.frames_left == 0 && !self.load_block()? {
@@ -451,7 +462,7 @@ impl DopStreamSource {
     ///
     /// DSF：数据区按 block 连续存储，只支持定位到 block 边界，返回向下取整的帧号。
     /// DFF：数据按字节交错连续存储，支持精确帧定位。
-    pub fn seek_to_frame(&mut self, target_frame: u64) -> Result<u64, String> {
+    pub fn seek_to_frame(&mut self, target_frame: u64) -> Result<u64, CoreError> {
         match self.format {
             DsdFormat::Dsf => {
                 let block_size = self.block_size as u64;
@@ -486,106 +497,5 @@ impl DopStreamSource {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// 构造一个最小的单声道 DSF（按标准 28 字节 DSD chunk + fmt + data 布局）。
-    fn build_dsf(channels: u32, block_size: u32, dsd_rate: u32, blocks: &[u8]) -> Vec<u8> {
-        // fmt chunk（12 头 + 44 数据即可，这里完整构造 52 字节负载）
-        let mut fmt_payload = Vec::new();
-        fmt_payload.extend_from_slice(&1u32.to_le_bytes()); // format_version
-        fmt_payload.extend_from_slice(&0u32.to_le_bytes()); // format_id = DSD raw
-        fmt_payload.extend_from_slice(&0u32.to_le_bytes()); // channel_type
-        fmt_payload.extend_from_slice(&channels.to_le_bytes());
-        fmt_payload.extend_from_slice(&dsd_rate.to_le_bytes());
-        fmt_payload.extend_from_slice(&1u32.to_le_bytes()); // bits_per_sample
-        fmt_payload.extend_from_slice(&(blocks.len() as u64).to_le_bytes()); // sample_count
-                                                                             // DSF 规范 block_size_per_channel 为 u64（测试夹具此前误用 u32 导致 40≠44）
-        fmt_payload.extend_from_slice(&(block_size as u64).to_le_bytes());
-        fmt_payload.extend_from_slice(&0u32.to_le_bytes()); // reserved
-        assert_eq!(fmt_payload.len(), 44);
-
-        let mut out = Vec::new();
-        // DSD chunk：28 字节
-        out.extend_from_slice(b"DSD ");
-        let chunk_size = 28u64;
-        out.extend_from_slice(&chunk_size.to_le_bytes());
-        // file_size、metadata_offset 占位（真实文件为实际值，测试用 0）
-        let total = 28 + 12 + 8 + fmt_payload.len() + 12 + 8 + blocks.len();
-        out.extend_from_slice(&(total as u64).to_le_bytes());
-        out.extend_from_slice(&0u64.to_le_bytes()); // metadata_offset = 0（无 ID3）
-
-        // fmt chunk
-        out.extend_from_slice(b"fmt ");
-        out.extend_from_slice(&(fmt_payload.len() as u64 + 8).to_le_bytes());
-        out.extend_from_slice(&fmt_payload);
-
-        // data chunk
-        out.extend_from_slice(b"data");
-        let data_chunk_size = 8 + blocks.len() as u64;
-        out.extend_from_slice(&data_chunk_size.to_le_bytes());
-        out.extend_from_slice(&(blocks.len() as u64).to_le_bytes());
-        out.extend_from_slice(blocks);
-        out
-    }
-
-    fn write_tmp(bytes: &[u8], tag: &str) -> String {
-        let path = format!("{}-dsf-{tag}.dsf", std::process::id());
-        std::fs::write(&path, bytes).unwrap();
-        path
-    }
-
-    #[test]
-    fn parses_mono_dsf_header() {
-        let bytes = build_dsf(1, 4, 2_822_400, &[0b1010_1010, 0b0101_0101, 0xFF, 0x00]);
-        let path = write_tmp(&bytes, "mono");
-        let info = parse_dsf_info(&path).unwrap();
-        assert_eq!(info.channels, 1);
-        assert_eq!(info.dsd_rate, 2_822_400);
-        assert_eq!(info.block_size, 4);
-        assert_eq!(info.sample_count, 4);
-        assert!(!info.is_dst);
-        assert_eq!(dop_pcm_rate(info.dsd_rate), Some(352_800));
-        let _ = std::fs::remove_file(&path);
-    }
-
-    #[test]
-    fn mono_dop_frame_layout() {
-        let bytes = build_dsf(1, 4, 2_822_400, &[0xAA, 0x55, 0xFF, 0x00]);
-        let path = write_tmp(&bytes, "mono-frames");
-        let info = parse_dsf_info(&path).unwrap();
-        let mut src = DopStreamSource::open(&path, &info).unwrap();
-        let mut out = Vec::new();
-
-        for _ in 0..4 {
-            assert_eq!(src.next_frames(&mut out, 1).unwrap(), 1);
-        }
-        assert_eq!(out.len(), 4 * 3);
-
-        let mut i = 0;
-        for frame in 0..4 {
-            let marker = if frame & 1 == 0 {
-                DOP_MARKER_LOW
-            } else {
-                DOP_MARKER_HIGH
-            };
-            assert_eq!(out[i], [0xAA, 0x55, 0xFF, 0x00][frame]);
-            assert_eq!(out[i + 1], 0);
-            assert_eq!(out[i + 2], marker);
-            i += 3;
-        }
-        assert_eq!(src.next_frames(&mut out, 4).unwrap(), 0);
-        let _ = std::fs::remove_file(&path);
-    }
-
-    #[test]
-    fn dsd_duration() {
-        // DSD64 采样率下 sample_count = 2_822_400 → 1 秒
-        let bytes = build_dsf(1, 4, 2_822_400, &[0xAA; 4]);
-        let path = write_tmp(&bytes, "dur");
-        let info = parse_dsf_info(&path).unwrap();
-        // 手动改写 sample_count 而非受 data 长度约束
-        assert!(info.duration_seconds() == 0); // 4 样本 / 2.8M ≈ 0 秒
-        let _ = std::fs::remove_file(&path);
-    }
-}
+#[path = "dsd_dop_tests.rs"]
+mod tests;

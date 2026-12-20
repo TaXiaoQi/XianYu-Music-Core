@@ -63,8 +63,11 @@ fn normalize_one(line: &Map<String, Value>, next_start: Option<i64>) -> (i64, Ve
             let w_start_ms = w_start_sec * 1000.0;
             let mut w_end_ms = w.get("end").and_then(Value::as_f64).unwrap_or(0.0) * 1000.0;
             if j + 1 < words.len() {
-                let next_w_start =
-                    words[j + 1].get("start").and_then(Value::as_f64).unwrap_or(0.0) * 1000.0;
+                let next_w_start = words[j + 1]
+                    .get("start")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0)
+                    * 1000.0;
                 w_end_ms = w_end_ms.min(next_w_start);
             }
             w_end_ms = w_end_ms.min(end_ms as f64);
@@ -127,7 +130,10 @@ pub fn normalize_line_boundaries(lines: &[Value]) -> Vec<Value> {
             .and_then(Value::as_i64);
         let (end_ms, words) = normalize_one(obj, next_start);
         let mut out = obj.clone();
-        out.insert("time_ms".into(), Value::from(obj.get("time_ms").and_then(Value::as_i64).unwrap_or(0)));
+        out.insert(
+            "time_ms".into(),
+            Value::from(obj.get("time_ms").and_then(Value::as_i64).unwrap_or(0)),
+        );
         out.insert("end_ms".into(), Value::from(end_ms));
         out.insert("words".into(), Value::Array(words));
         result.push(Value::Object(out));

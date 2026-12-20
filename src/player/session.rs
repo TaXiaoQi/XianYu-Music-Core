@@ -4,6 +4,7 @@
 //! 实现跨重启恢复。运行时播放编排权威在前端（Flutter），本模块仅负责存储与分发。
 
 use super::types::PlaybackSessionData;
+use crate::error::CoreError;
 use rusqlite::Connection;
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, UNIX_EPOCH};
@@ -28,7 +29,7 @@ impl PlaybackSessionState {
     }
 
     /// 从 SQLite 加载持久化的会话状态（启动时调用）
-    pub fn load_from_db(&self, conn: &Connection) -> Result<(), String> {
+    pub fn load_from_db(&self, conn: &Connection) -> Result<(), CoreError> {
         let result: Result<Option<String>, rusqlite::Error> = conn
             .query_row(
                 "SELECT data FROM playback_session WHERE id = 1",
@@ -58,7 +59,10 @@ impl PlaybackSessionState {
     }
 
     /// 将当前内存状态持久化到 SQLite
-    fn persist_to_db_internal(data: &PlaybackSessionData, conn: &Connection) -> Result<(), String> {
+    fn persist_to_db_internal(
+        data: &PlaybackSessionData,
+        conn: &Connection,
+    ) -> Result<(), CoreError> {
         let json_str =
             serde_json::to_string(data).map_err(|e| format!("序列化播放会话失败: {}", e))?;
         let now = std::time::SystemTime::now()
@@ -79,7 +83,7 @@ impl PlaybackSessionState {
         &self,
         conn: &Connection,
         mut session: PlaybackSessionData,
-    ) -> Result<(), String> {
+    ) -> Result<(), CoreError> {
         let now = std::time::SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)
@@ -110,7 +114,7 @@ impl PlaybackSessionState {
         conn: &Connection,
         position_secs: f64,
         is_playing: bool,
-    ) -> Result<(), String> {
+    ) -> Result<(), CoreError> {
         let should_persist = {
             let mut inner = self.inner.lock().map_err(|e| e.to_string())?;
             inner.current_position_secs = position_secs;
@@ -138,7 +142,7 @@ impl PlaybackSessionState {
     }
 
     /// 强制将内存状态持久化到 SQLite（定时刷新或应用退出时调用）。
-    pub fn flush_playback_session(&self, conn: &Connection) -> Result<(), String> {
+    pub fn flush_playback_session(&self, conn: &Connection) -> Result<(), CoreError> {
         let inner = self.inner.lock().map_err(|e| e.to_string())?;
         if inner.current_song_path.is_none() && inner.play_queue_paths.is_empty() {
             return Ok(());

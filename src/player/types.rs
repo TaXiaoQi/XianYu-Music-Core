@@ -47,7 +47,7 @@ impl SharedVisualizer {
         let empty = VISUALIZER_WINDOW_SIZE - written;
         let mut output = Vec::with_capacity(VISUALIZER_WINDOW_SIZE);
 
-        output.extend(std::iter::repeat(0.0).take(empty));
+        output.extend(std::iter::repeat_n(0.0, empty));
 
         for logical_position in 0..written {
             let index = if cursor < VISUALIZER_WINDOW_SIZE {
@@ -76,7 +76,7 @@ pub fn global_visualizer() -> &'static SharedVisualizer {
 
 /// 播放会话数据（可序列化，用于 IPC 传输和 SQLite 持久化）。
 #[derive(Clone, Serialize, Deserialize, Default, Debug)]
-#[serde(rename_all = "camelCase")] // 实现
+#[serde(rename_all = "camelCase")]
 pub struct PlaybackSessionData {
     /// 当前播放歌曲路径
     pub current_song_path: Option<String>,

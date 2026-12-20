@@ -1,6 +1,7 @@
 //! 酷我（kw）榜单：wapi bang/list 全量榜单 + kbangserver pn 分页详情。
 
 use super::*;
+use crate::error::CoreError;
 
 const KW_BANG_LIST_URL: &str = "http://wapi.kuwo.cn/api/pc/bang/list";
 
@@ -93,7 +94,7 @@ pub async fn kw_board_songs(
     board_id: &str,
     page: u32,
     limit: u32,
-) -> Result<Vec<LxSearchItem>, String> {
+) -> Result<Vec<LxSearchItem>, CoreError> {
     let url = kw_bang_url(board_id, page, limit);
     let data = tokio::time::timeout(Duration::from_secs(8), http_get_json(&url, &[]))
         .await

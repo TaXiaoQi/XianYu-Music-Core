@@ -7,6 +7,7 @@
 //!
 //! 语义：lag > 0 表示 `mv[t + lag] ↔ song[t]`，即 `videoPos = audioPos + offset`。
 
+use crate::error::CoreError;
 use std::path::Path;
 
 /// 分析用采样率（与桌面端一致，8kHz 足够表达能量包络）。
@@ -46,7 +47,7 @@ const LOCAL_BAND_MIN_SEC: f64 = 60.0;
 /// 整段不匹配的开头拖累而给出错误偏移。
 /// 全局频谱对齐：分析 MV 音频与歌曲音频的频谱偏移。
 /// 成功返回 `(offset_sec, confidence)`；失败返回错误说明（调用方回退 offset=0）。
-pub fn analyze(mv_path: &Path, song_path: &Path) -> Result<(f64, f64), String> {
+pub fn analyze(mv_path: &Path, song_path: &Path) -> Result<(f64, f64), CoreError> {
     let (mv_rate, mv_samples) = decode_mono_native(mv_path)?;
     let (song_rate, song_samples) = decode_mono_native(song_path)?;
 
@@ -60,7 +61,9 @@ pub fn analyze(mv_path: &Path, song_path: &Path) -> Result<(f64, f64), String> {
     drop(mv8);
     drop(song8);
 
-    estimate_envelope_lag(&mv_env, &song_env).ok_or_else(|| "包络过短，无法互相关".to_string())
+    estimate_envelope_lag(&mv_env, &song_env)
+        .ok_or_else(|| "包络过短，无法互相关".to_string())
+        .map_err(CoreError::from)
 }
 
 pub fn analyze_local(
@@ -69,9 +72,9 @@ pub fn analyze_local(
     song_pos_sec: f64,
     window_sec: f64,
     song_dur_sec: f64,
-) -> Result<(f64, f64), String> {
+) -> Result<(f64, f64), CoreError> {
     if !song_pos_sec.is_finite() || song_pos_sec < 0.0 || window_sec <= 0.0 {
-        return Err("无效的歌曲位置或窗口长度".to_string());
+        return Err(CoreError::from("无效的歌曲位置或窗口长度".to_string()));
     }
 
     let (mv_rate, mv_samples) = decode_mono_native_cap(mv_path, LOCAL_MV_MAX_SEC)?;
@@ -91,7 +94,7 @@ pub fn analyze_local(
     let hop_sec = ENVELOPE_HOP as f64 / ANALYSIS_SAMPLE_RATE as f64;
     let win_frames = ((window_sec / hop_sec).round() as usize).max(LOCAL_MIN_OVERLAP_FRAMES);
     if win_frames >= song_env.len() {
-        return Err("歌曲音频过短，无法取窗".to_string());
+        return Err(CoreError::from("歌曲音频过短，无法取窗".to_string()));
     }
     // 歌曲窗起点对齐到采样帧；位置越过可用音频时往回调，保证能取出整窗。
     let song_start_frame = (song_pos_sec / hop_sec).round().max(0.0) as usize;
@@ -185,13 +188,13 @@ pub fn is_trustworthy(offset_sec: f64, confidence: f64) -> bool {
 }
 
 /// 解码音频文件为单声道 f32 采样（原生采样率），超过默认分析时长 + 1s 提前停止。
-fn decode_mono_native(path: &Path) -> Result<(u32, Vec<f32>), String> {
+fn decode_mono_native(path: &Path) -> Result<(u32, Vec<f32>), CoreError> {
     decode_mono_native_cap(path, MAX_ANALYSIS_SEC)
 }
 
 /// 解码音频文件为单声道 f32 采样（原生采样率），超过 `max_sec` 提前停止。
 /// 局部匹配用更大的上限让 MV 解到整曲，供在整个时间轴上滑窗。
-fn decode_mono_native_cap(path: &Path, max_sec: f64) -> Result<(u32, Vec<f32>), String> {
+fn decode_mono_native_cap(path: &Path, max_sec: f64) -> Result<(u32, Vec<f32>), CoreError> {
     use symphonia::core::audio::SampleBuffer;
     use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
     use symphonia::core::formats::FormatOptions;
@@ -252,7 +255,7 @@ fn decode_mono_native_cap(path: &Path, max_sec: f64) -> Result<(u32, Vec<f32>), 
         let packet = match format.next_packet() {
             Ok(p) => p,
             Err(symphonia::core::errors::Error::ResetRequired) => {
-                let _ = decoder.reset();
+                decoder.reset();
                 continue;
             }
             // 截断/损坏文件的结尾按 EOF 处理，拿到多少用多少。
@@ -264,7 +267,7 @@ fn decode_mono_native_cap(path: &Path, max_sec: f64) -> Result<(u32, Vec<f32>), 
             Err(symphonia::core::errors::Error::DecodeError(_)) => break,
             Err(e) => {
                 if mono.is_empty() {
-                    return Err(format!("decode fail: {e}"));
+                    return Err(CoreError::from(format!("decode fail: {e}")));
                 }
                 break;
             }
@@ -286,7 +289,7 @@ fn decode_mono_native_cap(path: &Path, max_sec: f64) -> Result<(u32, Vec<f32>), 
         }
         let buf = match sb.as_mut() {
             Some(b) => b,
-            None => return Err("sample buffer init fail".to_string()),
+            None => return Err(CoreError::from("sample buffer init fail".to_string())),
         };
         buf.copy_interleaved_ref(decoded);
         let samples = buf.samples();
@@ -304,7 +307,7 @@ fn decode_mono_native_cap(path: &Path, max_sec: f64) -> Result<(u32, Vec<f32>), 
     }
 
     if mono.is_empty() {
-        return Err("no audio samples decoded".to_string());
+        return Err(CoreError::from("no audio samples decoded".to_string()));
     }
     Ok((sr, mono))
 }
@@ -458,67 +461,5 @@ fn estimate_envelope_lag(mv_env: &[f32], song_env: &[f32]) -> Option<(f64, f64)>
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn trust_boundary() {
-        assert!(is_trustworthy(3.2, 0.5));
-        assert!(!is_trustworthy(3.2, 0.1));
-        assert!(!is_trustworthy(14.9, 0.5));
-        assert!(!is_trustworthy(f64::NAN, 0.5));
-    }
-
-    #[test]
-    fn envelope_length() {
-        let samples = vec![0.5_f32; 8000 * 5];
-        let env = compute_envelope(&samples);
-        // (40000 - 1024) / 512 + 1
-        assert_eq!(env.len(), 77);
-        assert!((env[0] - 0.5).abs() < 1e-6);
-    }
-
-    #[test]
-    fn lag_recovers_shift() {
-        // 构造 song 包络，mv 包络是 song 右移 20 帧（mv[t+20] = song[t]）。
-        let song: Vec<f32> = (0..800)
-            .map(|i| ((i as f32) * 0.1).sin().abs() + 0.1)
-            .collect();
-        let lag_frames = 20_usize;
-        let mut mv = vec![0.05_f32; 800 + lag_frames];
-        for i in 0..song.len() {
-            mv[i + lag_frames] = song[i];
-        }
-        let (offset, conf) = estimate_envelope_lag(&mv, &song).unwrap();
-        let hop_sec = ENVELOPE_HOP as f64 / ANALYSIS_SAMPLE_RATE as f64;
-        assert!(
-            (offset - lag_frames as f64 * hop_sec).abs() < hop_sec,
-            "offset={offset}"
-        );
-        assert!(conf > 0.9, "conf={conf}");
-    }
-
-    #[test]
-    fn local_align_recovers_shift_with_pad() {
-        // 模拟「MV 加了片头」：mv 包络前面垫一大段不相关内容，再出现整段歌。
-        // 歌曲窗取自歌中间；滑窗匹配应把窗对准到 mv 里歌的对应位置。
-        let w = 140_usize; // 歌曲窗长度（帧）
-        let song_base: Vec<f32> = (0..400)
-            .map(|i| ((i as f32) * 0.17).sin().abs() + 0.08)
-            .collect();
-        let pad = 60_usize; // 片头帧数
-        let head_offset = 25_usize; // 歌窗原点到歌曲起点的帧偏移（模拟不在 0 秒开播）
-        let song_win: Vec<f32> = song_base[head_offset..head_offset + w].to_vec();
-        let mut mv: Vec<f32> = vec![0.03_f32; pad];
-        mv.extend_from_slice(&song_base[..song_base.len()]);
-        mv.extend_from_slice(&vec![0.04_f32; 60]);
-
-        let mv_start = sliding_window_align(&mv, &song_win, 0, mv.len() - song_win.len()).unwrap();
-        let conf = mv_start_confidence(&mv, &song_win, mv_start);
-        // 理想位置：mv = pad + song_base，窗在 song_base 内头位移 head_offset
-        let expect = pad + head_offset;
-        assert_eq!(mv_start, expect, "mv_start={mv_start} expect={expect}");
-        assert!(conf > 0.99, "conf={conf}");
-        assert!(is_local_trustworthy(3.0, conf));
-    }
-}
+#[path = "mv_sync_tests.rs"]
+mod tests;

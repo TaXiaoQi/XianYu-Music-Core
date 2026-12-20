@@ -2,6 +2,7 @@
 
 use super::dmr;
 use super::media_server::{serve_cover, serve_lyric, serve_media, MediaRegistry};
+use crate::error::CoreError;
 use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -18,13 +19,13 @@ const PORT_RANGE: std::ops::RangeInclusive<u16> = 9958..=9978;
 pub struct HttpServer {
     pub port: u16,
     /// 优雅停机句柄（测试用；生产端随进程退出销毁）。
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "跨端兼容/保留接口：供宿主薄壳或后续功能使用")]
     shutdown_tx: watch::Sender<bool>,
 }
 
 impl HttpServer {
     /// 停机（仅测试调用，避免测试残留监听）。
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "跨端兼容/保留接口：供宿主薄壳或后续功能使用")]
     pub async fn stop(self) {
         let _ = self.shutdown_tx.send(true);
     }
@@ -95,7 +96,7 @@ async fn not_found_handler() -> Response {
 ///
 /// TCP 监听与 serve 常驻任务均在专用 runtime 上（IO 资源与创建它的
 /// runtime 绑定），绑定结果经 oneshot 回传调用方。
-pub async fn start(state: AppState) -> Result<HttpServer, String> {
+pub async fn start(state: AppState) -> Result<HttpServer, CoreError> {
     // 媒体路由单独挂 registry 状态（serve_media/serve_cover 只依赖 MediaRegistry），
     // DMR 路由用完整 AppState，合并后统一以 AppState 提供外层状态。
     let media_routes = Router::new()
@@ -113,7 +114,7 @@ pub async fn start(state: AppState) -> Result<HttpServer, String> {
         .with_state(state);
 
     let (ready_tx, ready_rx) =
-        tokio::sync::oneshot::channel::<Result<(u16, watch::Sender<bool>), String>>();
+        tokio::sync::oneshot::channel::<Result<(u16, watch::Sender<bool>), CoreError>>();
     super::spawn::spawn_persistent(async move {
         let result = bind_and_serve(app).await;
         let _ = ready_tx.send(result);
@@ -124,7 +125,7 @@ pub async fn start(state: AppState) -> Result<HttpServer, String> {
     Ok(HttpServer { port, shutdown_tx })
 }
 
-async fn bind_and_serve(app: Router) -> Result<(u16, watch::Sender<bool>), String> {
+async fn bind_and_serve(app: Router) -> Result<(u16, watch::Sender<bool>), CoreError> {
     let mut bound = None;
     for port in PORT_RANGE {
         match tokio::net::TcpListener::bind(("0.0.0.0", port)).await {
@@ -149,7 +150,7 @@ async fn bind_and_serve(app: Router) -> Result<(u16, watch::Sender<bool>), Strin
             }
         });
         if let Err(e) = server.await {
-            eprintln!("[dlna] http server exited: {e}");
+            log::warn!("[dlna] http server exited: {e}");
         }
     });
 

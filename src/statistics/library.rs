@@ -1,4 +1,5 @@
 use super::*;
+use crate::error::CoreError;
 
 // =====================================================
 // 曲库统计
@@ -40,7 +41,9 @@ pub struct FormatDistribution {
 }
 
 /// 获取文件格式分布统计
-pub fn get_format_distribution(conn: &rusqlite::Connection) -> Result<FormatDistribution, String> {
+pub fn get_format_distribution(
+    conn: &rusqlite::Connection,
+) -> Result<FormatDistribution, CoreError> {
     let mut stmt = conn
         .prepare("SELECT format, container, codec FROM songs")
         .map_err(|e| e.to_string())?;
@@ -92,7 +95,7 @@ pub fn get_format_distribution(conn: &rusqlite::Connection) -> Result<FormatDist
 /// 获取音质分布统计
 pub fn get_quality_distribution(
     conn: &rusqlite::Connection,
-) -> Result<QualityDistribution, String> {
+) -> Result<QualityDistribution, CoreError> {
     let mut stmt = conn
         .prepare("SELECT format, codec, bit_depth, sample_rate, bitrate FROM songs")
         .map_err(|e| e.to_string())?;
@@ -139,7 +142,7 @@ pub fn get_quality_distribution(
 }
 
 /// 获取曲库统计（全库，无 scope/time_range 参数）
-pub fn get_library_stats(conn: &rusqlite::Connection) -> Result<LibraryStats, String> {
+pub fn get_library_stats(conn: &rusqlite::Connection) -> Result<LibraryStats, CoreError> {
     // 基础统计
     let (total_songs, total_duration, total_file_size): (i64, i64, i64) = conn
         .query_row(

@@ -1,6 +1,7 @@
 //! 酷狗（kg）音源搜索。
 
 use super::*;
+use crate::error::CoreError;
 use std::collections::HashMap;
 
 pub fn kg_filter_data(raw: &serde_json::Value) -> LxSearchItem {
@@ -308,7 +309,7 @@ fn kg_handle_result(raw_data: &serde_json::Value) -> Vec<LxSearchItem> {
     list
 }
 
-pub async fn search_kg(keyword: &str, limit: u32) -> Result<Vec<LxSearchItem>, String> {
+pub async fn search_kg(keyword: &str, limit: u32) -> Result<Vec<LxSearchItem>, CoreError> {
     if limit <= super::SEARCH_PAGE_SIZE {
         return search_kg_page(keyword, 1, limit).await;
     }
@@ -318,7 +319,11 @@ pub async fn search_kg(keyword: &str, limit: u32) -> Result<Vec<LxSearchItem>, S
     .await
 }
 
-async fn search_kg_page(keyword: &str, page: u32, limit: u32) -> Result<Vec<LxSearchItem>, String> {
+async fn search_kg_page(
+    keyword: &str,
+    page: u32,
+    limit: u32,
+) -> Result<Vec<LxSearchItem>, CoreError> {
     let url = format!(
         "https://songsearch.kugou.com/song_search_v2?keyword={}&page={}&pagesize={}&userid=0&clientver=&platform=WebFilter&filter=2&iscorrection=1&privilege_filter=0&area_code=1",
         urlencoding::encode(keyword),
@@ -341,17 +346,17 @@ async fn search_kg_page(keyword: &str, page: u32, limit: u32) -> Result<Vec<LxSe
         };
         if result.get("error_code").and_then(|v| v.as_i64()) != Some(0) {
             if attempt >= 3 {
-                return Err("KG search: error_code != 0".to_string());
+                return Err(CoreError::from("KG search: error_code != 0".to_string()));
             }
             continue;
         }
         let Some(lists) = result.pointer("/data/lists") else {
             if attempt >= 3 {
-                return Err("KG search: no lists".to_string());
+                return Err(CoreError::from("KG search: no lists".to_string()));
             }
             continue;
         };
         return Ok(kg_handle_result(lists));
     }
-    Err("KG search: unknown error".to_string())
+    Err(CoreError::from("KG search: unknown error".to_string()))
 }

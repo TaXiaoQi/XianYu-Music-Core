@@ -11,11 +11,12 @@
 //! 漂移防护：host 侧不再维护「两张清单」，写集来自变更 diff、读集来自
 //! 全量 kv —— 结构上不存在「读而不写」键（存量迁移由 host 一次性导入）。
 
+use crate::error::CoreError;
 use rusqlite::Connection;
 use serde_json::{Map, Value};
 
 /// 确保设置 kv 表存在（复用统计库连接，幂等）。
-pub fn ensure_settings_kv_schema(conn: &Connection) -> Result<(), String> {
+pub fn ensure_settings_kv_schema(conn: &Connection) -> Result<(), CoreError> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS settings_kv (
             key TEXT PRIMARY KEY,
@@ -24,40 +25,57 @@ pub fn ensure_settings_kv_schema(conn: &Connection) -> Result<(), String> {
         );",
     )
     .map_err(|e| e.to_string())
+    .map_err(CoreError::from)
 }
 
 /// 全量读取：返回 `{ "字段名": 原始JSON值, ... }` 对象 JSON 串。
-pub fn get_all_settings_json(conn: &Connection) -> Result<String, String> {
+/// 值列本身即 JSON 文本：合法 JSON 直接按原样嵌入（不重新解析/重排键序），
+/// 非法文本按 JSON 字符串转义兜底。
+pub fn get_all_settings_json(conn: &Connection) -> Result<String, CoreError> {
     ensure_settings_kv_schema(conn)?;
     let mut stmt = conn
         .prepare("SELECT key, value FROM settings_kv")
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-            ))
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })
         .map_err(|e| e.to_string())?;
-    let mut map = Map::new();
+    let mut out = String::from("{");
+    let mut first = true;
     for row in rows {
         let (k, raw) = row.map_err(|e| e.to_string())?;
-        // value 列存的就是 JSON 文本；直接嵌入避免二次解析再序列化的开销
-        let parsed: Value = serde_json::from_str(&raw)
-            .unwrap_or(Value::String(raw.clone()));
-        map.insert(k, parsed);
+        let trimmed = raw.trim();
+        let encoded_value = if !trimmed.is_empty() && serde_json::from_str::<Value>(trimmed).is_ok()
+        {
+            trimmed.to_string()
+        } else {
+            serde_json::to_string(&raw).map_err(|e| e.to_string())?
+        };
+        let encoded_key = serde_json::to_string(&k).map_err(|e| e.to_string())?;
+        if !first {
+            out.push(',');
+        }
+        first = false;
+        out.push_str(&encoded_key);
+        out.push(':');
+        out.push_str(&encoded_value);
     }
-    Ok(Value::Object(map).to_string())
+    out.push('}');
+    Ok(out)
 }
 
 /// 批量 upsert：`entries_json` 为 `{ "字段名": 原始JSON值, ... }`，单事务提交。
 /// 传 `{}` 视为 no-op（不做无谓写放大）。
-pub fn set_settings_json(conn: &mut Connection, entries_json: &str) -> Result<(), String> {
+pub fn set_settings_json(conn: &mut Connection, entries_json: &str) -> Result<(), CoreError> {
     let entries: Map<String, Value> = match serde_json::from_str(entries_json) {
         Ok(Value::Object(m)) => m,
-        Ok(_) => return Err("settings entries 必须是 JSON 对象".to_string()),
-        Err(e) => return Err(format!("settings entries 解析失败: {e}")),
+        Ok(_) => {
+            return Err(CoreError::from(
+                "settings entries 必须是 JSON 对象".to_string(),
+            ))
+        }
+        Err(e) => return Err(CoreError::from(format!("settings entries 解析失败: {e}"))),
     };
     if entries.is_empty() {
         return Ok(());
@@ -81,17 +99,23 @@ pub fn set_settings_json(conn: &mut Connection, entries_json: &str) -> Result<()
                 .map_err(|e| e.to_string())?;
         }
     }
-    tx.commit().map_err(|e| e.to_string())
+    tx.commit()
+        .map_err(|e| e.to_string())
+        .map_err(CoreError::from)
 }
 
 /// 批量删除（键名 JSON 数组），返回删除行数。供设置重置/分区清理使用。
-pub fn delete_settings_keys(conn: &mut Connection, keys_json: &str) -> Result<usize, String> {
+pub fn delete_settings_keys(conn: &mut Connection, keys_json: &str) -> Result<usize, CoreError> {
     let keys: Vec<String> = match serde_json::from_str(keys_json) {
         Ok(Value::Array(a)) => a
             .into_iter()
             .filter_map(|v| v.as_str().map(|s| s.to_string()))
             .collect(),
-        _ => return Err("settings keys 必须是 JSON 字符串数组".to_string()),
+        _ => {
+            return Err(CoreError::from(
+                "settings keys 必须是 JSON 字符串数组".to_string(),
+            ))
+        }
     };
     if keys.is_empty() {
         return Ok(0);
@@ -104,7 +128,9 @@ pub fn delete_settings_keys(conn: &mut Connection, keys_json: &str) -> Result<us
             .prepare("DELETE FROM settings_kv WHERE key = ?1")
             .map_err(|e| e.to_string())?;
         for k in &keys {
-            let n = stmt.execute(rusqlite::params![k]).map_err(|e| e.to_string())?;
+            let n = stmt
+                .execute(rusqlite::params![k])
+                .map_err(|e| e.to_string())?;
             deleted += n;
         }
     }

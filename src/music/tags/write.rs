@@ -1,6 +1,7 @@
 //! 元数据写入：EmbedMetadataRequest 解析与 ID3v2/Vorbis/MP4 tag 写入。
 
 use super::*;
+use crate::error::CoreError;
 
 /// 元数据嵌入请求：将歌曲元数据写入音频文件 tag。
 ///
@@ -46,10 +47,13 @@ pub fn guess_tag_type_from_path(path: &Path) -> TagType {
 ///
 /// 仅写入请求中提供的非空字段；已有的其他字段保持不变。
 /// 若文件无现有 tag，则按扩展名推断 tag 类型后创建。
-pub fn write_metadata_to_file(request: &EmbedMetadataRequest) -> Result<(), String> {
+pub fn write_metadata_to_file(request: &EmbedMetadataRequest) -> Result<(), CoreError> {
     let path = Path::new(&request.file_path);
     if !path.exists() {
-        return Err(format!("文件不存在: {}", request.file_path));
+        return Err(CoreError::from(format!(
+            "文件不存在: {}",
+            request.file_path
+        )));
     }
 
     super::edit_tags(path, |tagged_file| {

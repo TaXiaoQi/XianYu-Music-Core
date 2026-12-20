@@ -45,6 +45,12 @@ pub struct PhaseVocoder {
     flushed: bool,
 }
 
+impl Default for PhaseVocoder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl PhaseVocoder {
     pub fn new() -> Self {
         let mut planner = FftPlanner::<f32>::new();
@@ -123,7 +129,7 @@ impl PhaseVocoder {
     }
 
     pub fn push_input(&mut self, samples: &[f32]) {
-        if samples.is_empty() || samples.len() % self.channels != 0 {
+        if samples.is_empty() || !samples.len().is_multiple_of(self.channels) {
             return;
         }
         self.input.extend(samples.iter().copied());

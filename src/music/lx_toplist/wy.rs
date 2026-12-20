@@ -1,6 +1,7 @@
 //! 网易云（wy）榜单：榜单列表 + 榜单即歌单的详情分页。
 
 use super::*;
+use crate::error::CoreError;
 
 pub const WY_HEADERS: &[(&str, &str)] = &[
     ("User-Agent", "Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/69.0.3497.100 Safari/537.36"),
@@ -8,7 +9,7 @@ pub const WY_HEADERS: &[(&str, &str)] = &[
     ("Cookie", "MUSIC_A=1"),
 ];
 
-pub async fn wy_boards() -> Result<Vec<LxToplistBoard>, String> {
+pub async fn wy_boards() -> Result<Vec<LxToplistBoard>, CoreError> {
     let data = tokio::time::timeout(
         Duration::from_secs(6),
         http_get_json("https://music.163.com/api/toplist", WY_HEADERS),
@@ -53,7 +54,7 @@ pub async fn wy_board_songs(
     board_id: &str,
     page: u32,
     limit: u32,
-) -> Result<Vec<LxSearchItem>, String> {
+) -> Result<Vec<LxSearchItem>, CoreError> {
     // 榜单即歌单：一次拉 n = min(1000, max(limit, page*limit)) 条全量，再本地切片分页
     let n = ((page as u64 * limit as u64).max(limit as u64)).min(1000) as u32;
     let url = format!(

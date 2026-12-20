@@ -55,6 +55,7 @@
 //! 口径一致（added 为可见云歌曲写入数，非净新增去重后口径见 merge 内部）；
 //! `extra_songs` 为本模块解析出的本地歌曲（对应桌面 `setExtraSongs`，调用方需并入本地曲库）。
 
+use crate::error::CoreError;
 use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value};
@@ -146,11 +147,20 @@ fn resolve_local_path(index: &LibraryIndex, song: &Value, cloud_path: &str) -> S
         _ => return cloud_path.to_string(),
     };
     if candidates.len() == 1 {
-        return candidates[0].get("path").and_then(Value::as_str).unwrap_or(cloud_path).to_string();
+        return candidates[0]
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or(cloud_path)
+            .to_string();
     }
-    let duration_sec = normalize_duration_sec(song.get("duration").and_then(Value::as_f64).unwrap_or(0.0));
+    let duration_sec =
+        normalize_duration_sec(song.get("duration").and_then(Value::as_f64).unwrap_or(0.0));
     if duration_sec <= 0.0 {
-        return candidates[0].get("path").and_then(Value::as_str).unwrap_or(cloud_path).to_string();
+        return candidates[0]
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or(cloud_path)
+            .to_string();
     }
     // 与桌面一致：diff <= bestDiff 时持续替换，同 diff 时取最后一个候选
     let mut best: Option<&Value> = None;
@@ -181,8 +191,12 @@ fn try_convert_plugin_path(path: &str, payload: &Map<String, Value>) -> String {
     };
     let raw_platform = &without_scheme[..slash_idx];
     let raw_song_id = &without_scheme[slash_idx + 1..];
-    let platform = urlencoding::decode(raw_platform).map(|c| c.into_owned()).unwrap_or_else(|_| raw_platform.to_string());
-    let song_id = urlencoding::decode(raw_song_id).map(|c| c.into_owned()).unwrap_or_else(|_| raw_song_id.to_string());
+    let platform = urlencoding::decode(raw_platform)
+        .map(|c| c.into_owned())
+        .unwrap_or_else(|_| raw_platform.to_string());
+    let song_id = urlencoding::decode(raw_song_id)
+        .map(|c| c.into_owned())
+        .unwrap_or_else(|_| raw_song_id.to_string());
     let lx_source = match platform.as_str() {
         "网易云音乐" | "网易音乐" => "wy",
         "QQ音乐" | "qq音乐" => "tx",
@@ -224,9 +238,17 @@ fn payload_to_song(payload: &Value, index: &LibraryIndex) -> Value {
         .or_else(|| obj.get("name").and_then(Value::as_str))
         .unwrap_or("")
         .to_string();
-    let artist = obj.get("artist").and_then(Value::as_str).unwrap_or("未知歌手").to_string();
+    let artist = obj
+        .get("artist")
+        .and_then(Value::as_str)
+        .unwrap_or("未知歌手")
+        .to_string();
     let raw_duration = obj.get("duration").and_then(Value::as_f64).unwrap_or(0.0);
-    let duration = if raw_duration > 10000.0 { (raw_duration / 1000.0).round() } else { raw_duration };
+    let duration = if raw_duration > 10000.0 {
+        (raw_duration / 1000.0).round()
+    } else {
+        raw_duration
+    };
     let raw_path = obj.get("path").and_then(Value::as_str).unwrap_or("");
     let converted = try_convert_plugin_path(raw_path, obj);
     let resolved = resolve_local_path(index, payload, &converted);
@@ -254,12 +276,20 @@ fn non_empty_str<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
 fn song_paths_of(pl: &Value) -> Vec<String> {
     pl.get("songPaths")
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
         .unwrap_or_default()
 }
 
 fn songs_meta_of(pl: &Value) -> Vec<Value> {
-    pl.get("songs").and_then(Value::as_array).cloned().unwrap_or_default()
+    pl.get("songs")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
 }
 
 fn keep_set(state: &Value, key: &str) -> HashMap<String, HashSet<String>> {
@@ -269,7 +299,10 @@ fn keep_set(state: &Value, key: &str) -> HashMap<String, HashSet<String>> {
             if let Some(arr) = paths.as_array() {
                 out.insert(
                     cloud_id.clone(),
-                    arr.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect(),
                 );
             }
         }
@@ -288,7 +321,10 @@ fn apply_rename_lww(
     cloud_name: Option<&str>,
     cloud_renamed_at: Option<i64>,
 ) {
-    let local_at = existing.get("renamedAt").and_then(Value::as_i64).unwrap_or(0);
+    let local_at = existing
+        .get("renamedAt")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
     let Some(at) = cloud_renamed_at else { return };
     if at < local_at {
         return;
@@ -340,7 +376,10 @@ fn visible_local_songs(
         })
         .collect();
 
-    let local_songs: Vec<Value> = visible.iter().map(|raw| payload_to_song(raw, index)).collect();
+    let local_songs: Vec<Value> = visible
+        .iter()
+        .map(|raw| payload_to_song(raw, index))
+        .collect();
     let mut path_remap = HashMap::new();
     for (raw, song) in visible.iter().zip(local_songs.iter()) {
         if let Some(original) = raw.get("path").and_then(Value::as_str) {
@@ -396,7 +435,9 @@ fn merge_into_existing(
             let kept: Vec<Value> = songs_meta
                 .iter()
                 .filter(|s| {
-                    s.get("path").and_then(Value::as_str).map_or(true, |p| !expanded_deleted.contains(p))
+                    s.get("path")
+                        .and_then(Value::as_str)
+                        .is_none_or(|p| !expanded_deleted.contains(p))
                 })
                 .cloned()
                 .collect();
@@ -415,8 +456,12 @@ fn merge_into_existing(
         }
     }
 
-    let mut meta_seen: HashSet<String> =
-        songs_meta.iter().filter_map(|s| s.get("path")).filter_map(Value::as_str).map(str::to_string).collect();
+    let mut meta_seen: HashSet<String> = songs_meta
+        .iter()
+        .filter_map(|s| s.get("path"))
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
     for song in &local_songs {
         if let Some(p) = song.get("path").and_then(Value::as_str) {
             if !meta_seen.contains(p) {
@@ -428,7 +473,12 @@ fn merge_into_existing(
 
     obj.insert(
         "songPaths".into(),
-        Value::Array(song_paths.iter().map(|p| Value::String(p.clone())).collect()),
+        Value::Array(
+            song_paths
+                .iter()
+                .map(|p| Value::String(p.clone()))
+                .collect(),
+        ),
     );
     if songs_meta.is_empty() {
         obj.remove("songs");
@@ -443,17 +493,27 @@ fn merge_into_existing(
 /// create_playlist 未命中既有歌单时的新歌单构造（对齐桌面 `buildNewPlaylist`）。
 fn build_new_playlist(cloud_pl: &Value, local_songs: &[Value]) -> Value {
     let mut pl = Map::new();
-    pl.insert("id".into(), cloud_pl.get("id").cloned().unwrap_or(Value::Null));
+    pl.insert(
+        "id".into(),
+        cloud_pl.get("id").cloned().unwrap_or(Value::Null),
+    );
     pl.insert(
         "name".into(),
-        cloud_pl.get("name").cloned().unwrap_or_else(|| Value::String(String::new())),
+        cloud_pl
+            .get("name")
+            .cloned()
+            .unwrap_or_else(|| Value::String(String::new())),
     );
     pl.insert(
         "songPaths".into(),
         Value::Array(
             local_songs
                 .iter()
-                .filter_map(|s| s.get("path").and_then(Value::as_str).map(|p| Value::String(p.to_string())))
+                .filter_map(|s| {
+                    s.get("path")
+                        .and_then(Value::as_str)
+                        .map(|p| Value::String(p.to_string()))
+                })
                 .collect(),
         ),
     );
@@ -466,7 +526,11 @@ fn build_new_playlist(cloud_pl: &Value, local_songs: &[Value]) -> Value {
     pl.insert("isCloud".into(), Value::Bool(true));
     pl.insert(
         "cloudCoverUrl".into(),
-        Value::String(non_empty_str(cloud_pl, "cloudCoverUrl").unwrap_or("").to_string()),
+        Value::String(
+            non_empty_str(cloud_pl, "cloudCoverUrl")
+                .unwrap_or("")
+                .to_string(),
+        ),
     );
     if let Some(v) = cloud_pl.get("isFavorite") {
         pl.insert("isFavorite".into(), v.clone());
@@ -484,549 +548,22 @@ fn build_new_playlist(cloud_pl: &Value, local_songs: &[Value]) -> Value {
         pl.insert("sourceUrl".into(), Value::String(v.to_string()));
     }
     // 桌面 truthy 判断：非 null 对象即写入（空对象在 JS 中也为 truthy）
-    if cloud_pl.get("sourceRaw").map(|v| v.is_object()).unwrap_or(false) {
-        pl.insert("sourceRaw".into(), cloud_pl.get("sourceRaw").cloned().unwrap_or(Value::Null));
+    if cloud_pl
+        .get("sourceRaw")
+        .map(|v| v.is_object())
+        .unwrap_or(false)
+    {
+        pl.insert(
+            "sourceRaw".into(),
+            cloud_pl.get("sourceRaw").cloned().unwrap_or(Value::Null),
+        );
     }
     Value::Object(pl)
 }
 
 // ==================== 主入口 ====================
 
-/// 应用 v2 歌单同步 ops（纯函数、幂等、无 IO）。契约见模块文档。
-pub fn apply_sync_ops(state: &Value, ops: &Value) -> Result<ApplyResult, String> {
-    let Some(state_obj) = state.as_object() else {
-        return Err("state 必须是 JSON 对象".into());
-    };
-    let Some(ops_arr) = ops.as_array() else {
-        return Err("ops 必须是 JSON 数组".into());
-    };
-    let playlists_src = match state_obj.get("playlists") {
-        Some(Value::Array(a)) => a.clone(),
-        Some(_) => return Err("state.playlists 必须是数组".into()),
-        None => return Err("state.playlists 缺失".into()),
-    };
-
-    let library: Vec<Value> = state_obj.get("library").and_then(Value::as_array).cloned().unwrap_or_default();
-    let index = LibraryIndex::build(&library);
-    let kept = keep_set(state, "cloudKeep");
-    let pending = keep_set(state, "pendingDeleted");
-
-    let mut playlists = playlists_src;
-    let mut by_id: HashMap<String, usize> = HashMap::new();
-    let mut by_cloud_id: HashMap<String, usize> = HashMap::new();
-    for (i, pl) in playlists.iter().enumerate() {
-        if let Some(id) = non_empty_str(pl, "id") {
-            by_id.insert(id.to_string(), i);
-        }
-        if let Some(c) = non_empty_str(pl, "cloudId") {
-            by_cloud_id.insert(c.to_string(), i);
-        }
-    }
-
-    let mut created: u32 = 0;
-    let mut merged: u32 = 0;
-    let mut added: u32 = 0;
-    let mut removed: u32 = 0;
-    let mut extra_songs: Vec<Value> = Vec::new();
-
-    for op in ops_arr {
-        let Some(op_obj) = op.as_object() else { continue };
-        let Some(op_type) = op_obj.get("type").and_then(Value::as_str) else { continue };
-        match op_type {
-            "create_playlist" => {
-                let Some(cloud_pl) = op_obj.get("playlist").and_then(Value::as_object) else { continue };
-                if cloud_pl.is_empty() {
-                    continue;
-                }
-                let cloud_pl = Value::Object(cloud_pl.clone());
-                let cloud_id = non_empty_str(&cloud_pl, "cloudId").unwrap_or("").to_string();
-                let local_id = non_empty_str(&cloud_pl, "id").map(str::to_string);
-
-                // 匹配既有歌单：cloudId 优先、云端快照 id 兜底（消除跨设备重复建单）
-                let existing_idx = cloud_id
-                    .non_empty()
-                    .and_then(|c| by_cloud_id.get(c).copied())
-                    .or_else(|| local_id.as_deref().and_then(|id| by_id.get(id).copied()));
-
-                let cloud_songs: Vec<Value> = cloud_pl
-                    .get("songs")
-                    .and_then(Value::as_array)
-                    .map(|a| a.iter().filter(|v| v.is_object()).cloned().collect())
-                    .unwrap_or_default();
-                let deleted_paths: HashSet<String> = cloud_pl
-                    .get("deletedSongPaths")
-                    .and_then(Value::as_array)
-                    .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
-                    .unwrap_or_default();
-                let (local_songs, path_remap, expanded_deleted) = visible_local_songs(
-                    &cloud_songs,
-                    &cloud_id,
-                    &deleted_paths,
-                    &index,
-                    &kept,
-                    &pending,
-                );
-
-                if let Some(idx) = existing_idx {
-                    // 跨设备重复建单防护：cloudId/id 已匹配到本地歌单 → 走合并语义
-                    let mut meta = Map::new();
-                    if non_empty_str(&cloud_pl, "cloudCoverUrl").is_some() {
-                        meta.insert("cloudCoverUrl".into(), cloud_pl["cloudCoverUrl"].clone());
-                    }
-                    if non_empty_str(&cloud_pl, "sourcePluginId").is_some() {
-                        meta.insert("sourcePluginId".into(), cloud_pl["sourcePluginId"].clone());
-                    }
-                    if non_empty_str(&cloud_pl, "sourceUrl").is_some() {
-                        meta.insert("sourceUrl".into(), cloud_pl["sourceUrl"].clone());
-                    }
-                    if cloud_pl.get("sourceRaw").map(|v| v.is_object()).unwrap_or(false) {
-                        meta.insert("sourceRaw".into(), cloud_pl["sourceRaw"].clone());
-                    }
-                    meta.insert("isCloud".into(), Value::Bool(true));
-                    if !cloud_id.is_empty() {
-                        meta.insert("cloudId".into(), Value::String(cloud_id.clone()));
-                    }
-                    apply_rename_lww(
-                        &mut meta,
-                        playlists[idx].as_object().unwrap_or(&Map::new()),
-                        non_empty_str(&cloud_pl, "name"),
-                        cloud_pl.get("renamedAt").and_then(Value::as_i64),
-                    );
-                    let n = merge_into_existing(&mut playlists[idx], local_songs.clone(), &path_remap, &expanded_deleted, &meta);
-                    if let Some(c) = non_empty_str(&playlists[idx], "cloudId") {
-                        by_cloud_id.insert(c.to_string(), idx);
-                    }
-                    merged += 1;
-                    added += local_songs.len() as u32;
-                    let _ = n;
-                    extra_songs.extend(local_songs);
-                } else {
-                    let pl = build_new_playlist(&cloud_pl, &local_songs);
-                    if let Some(id) = non_empty_str(&pl, "id") {
-                        by_id.insert(id.to_string(), playlists.len());
-                    }
-                    if let Some(c) = non_empty_str(&pl, "cloudId") {
-                        by_cloud_id.insert(c.to_string(), playlists.len());
-                    }
-                    playlists.push(pl);
-                    created += 1;
-                    added += local_songs.len() as u32;
-                    extra_songs.extend(local_songs);
-                }
-            }
-
-            "add_songs" => {
-                let cloud_id = non_empty_str(op, "cloudId").unwrap_or("").to_string();
-                let local_id = non_empty_str(op, "id").map(str::to_string);
-                let existing_idx = cloud_id
-                    .non_empty()
-                    .and_then(|c| by_cloud_id.get(c).copied())
-                    .or_else(|| local_id.as_deref().and_then(|id| by_id.get(id).copied()));
-                let Some(idx) = existing_idx else { continue };
-                merged += 1;
-                // id 兜底命中的歌单回写 cloudId（对齐 v1 按 id 合并时的行为）
-                let mut meta = Map::new();
-                if non_empty_str(&playlists[idx], "cloudId").is_none() {
-                    meta.insert("cloudId".into(), Value::String(cloud_id.clone()));
-                }
-                let eff_cloud_id =
-                    non_empty_str(&playlists[idx], "cloudId").map(str::to_string).unwrap_or(cloud_id);
-                let empty = HashSet::new();
-                let kept_set = kept.get(&eff_cloud_id).unwrap_or(&empty);
-                let pending_set = pending.get(&eff_cloud_id).unwrap_or(&empty);
-                let mut local_songs = Vec::new();
-                for raw in op.get("songs").and_then(Value::as_array).into_iter().flatten() {
-                    let Some(p) = raw.get("path").and_then(Value::as_str) else {
-                        local_songs.push(payload_to_song(raw, &index));
-                        continue;
-                    };
-                    if pending_set.contains(p) || kept_set.contains(p) {
-                        continue;
-                    }
-                    local_songs.push(payload_to_song(raw, &index));
-                }
-                let empty_remap = HashMap::new();
-                let empty_tomb = HashSet::new();
-                let net_added = merge_into_existing(&mut playlists[idx], local_songs, &empty_remap, &empty_tomb, &meta);
-                if let Some(c) = non_empty_str(&playlists[idx], "cloudId") {
-                    by_cloud_id.insert(c.to_string(), idx);
-                }
-                added += net_added;
-            }
-
-            "remove_songs" => {
-                let cloud_id = non_empty_str(op, "cloudId").unwrap_or("").to_string();
-                let local_id = non_empty_str(op, "id").map(str::to_string);
-                let existing_idx = cloud_id
-                    .non_empty()
-                    .and_then(|c| by_cloud_id.get(c).copied())
-                    .or_else(|| local_id.as_deref().and_then(|id| by_id.get(id).copied()));
-                let Some(idx) = existing_idx else { continue };
-                let tombstones: HashSet<String> = op
-                    .get("paths")
-                    .and_then(Value::as_array)
-                    .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
-                    .unwrap_or_default();
-                if tombstones.is_empty() {
-                    continue;
-                }
-                let before = song_paths_of(&playlists[idx]).len();
-                let mut meta = Map::new();
-                if non_empty_str(&playlists[idx], "cloudId").is_none() {
-                    meta.insert("cloudId".into(), Value::String(cloud_id.clone()));
-                }
-                let empty_remap = HashMap::new();
-                let net_removed =
-                    merge_into_existing(&mut playlists[idx], Vec::new(), &empty_remap, &tombstones, &meta) as u32;
-                if let Some(c) = non_empty_str(&playlists[idx], "cloudId") {
-                    by_cloud_id.insert(c.to_string(), idx);
-                }
-                // 桌面口径：removed = 过滤前后 songPaths 条数差
-                removed += (before - song_paths_of(&playlists[idx]).len()) as u32;
-                let _ = net_removed;
-            }
-
-            "update_playlist_meta" => {
-                let cloud_id = non_empty_str(op, "cloudId").unwrap_or("").to_string();
-                let local_id = non_empty_str(op, "id").map(str::to_string);
-                let existing_idx = cloud_id
-                    .non_empty()
-                    .and_then(|c| by_cloud_id.get(c).copied())
-                    .or_else(|| local_id.as_deref().and_then(|id| by_id.get(id).copied()));
-                let Some(idx) = existing_idx else { continue };
-                let mut meta = Map::new();
-                if non_empty_str(&playlists[idx], "cloudId").is_none() {
-                    meta.insert("cloudId".into(), Value::String(cloud_id.clone()));
-                }
-                if op.get("cloudCoverUrl").and_then(Value::as_str).is_some() {
-                    meta.insert("cloudCoverUrl".into(), op["cloudCoverUrl"].clone());
-                }
-                if op.get("sourcePluginId").and_then(Value::as_str).is_some() {
-                    meta.insert("sourcePluginId".into(), op["sourcePluginId"].clone());
-                }
-                if op.get("sourceUrl").and_then(Value::as_str).is_some() {
-                    meta.insert("sourceUrl".into(), op["sourceUrl"].clone());
-                }
-                apply_rename_lww(
-                    &mut meta,
-                    playlists[idx].as_object().unwrap_or(&Map::new()),
-                    non_empty_str(op, "name"),
-                    op.get("renamedAt").and_then(Value::as_i64),
-                );
-                merge_into_existing(&mut playlists[idx], Vec::new(), &HashMap::new(), &HashSet::new(), &meta);
-                if let Some(c) = non_empty_str(&playlists[idx], "cloudId") {
-                    by_cloud_id.insert(c.to_string(), idx);
-                }
-            }
-
-            _ => {} // 未知 op 类型忽略（向前兼容）
-        }
-    }
-
-    let mut new_state = state.clone();
-    if let Some(obj) = new_state.as_object_mut() {
-        obj.insert("playlists".into(), Value::Array(playlists));
-    }
-
-    Ok(ApplyResult {
-        new_state,
-        created_playlists: created,
-        merged_playlists: merged,
-        added_songs: added,
-        removed_songs: removed,
-        extra_songs,
-    })
-}
-
-trait NonEmptyStr {
-    fn non_empty(&self) -> Option<&str>;
-}
-
-impl NonEmptyStr for String {
-    fn non_empty(&self) -> Option<&str> {
-        if self.is_empty() { None } else { Some(self) }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn song(path: &str, title: &str, artist: &str, duration: f64) -> Value {
-        json!({ "path": path, "title": title, "name": title, "artist": artist, "duration": duration })
-    }
-
-    fn run(state_v: &Value, ops: Value) -> ApplyResult {
-        apply_sync_ops(state_v, &ops).expect("apply_sync_ops 失败")
-    }
-
-    #[test]
-    fn create_playlist_新建歌单并解析本地路径() {
-        let local = song("C:/Music/a.mp3", "Song A", "Artist", 180.0);
-        let st = json!({ "playlists": [], "library": [local] });
-        let ops = json!([{
-            "type": "create_playlist",
-            "playlist": {
-                "id": "pl-1", "name": "云端歌单", "cloudId": "c-1", "cloudCoverUrl": "http://cover",
-                "isFavorite": true, "createdAt": "2026-01-01",
-                "songs": [{ "path": "C:/Music/a.mp3", "title": "Song A", "artist": "Artist" }],
-            },
-        }]);
-
-        let r = run(&st, ops);
-
-        assert_eq!(r.created_playlists, 1);
-        let pl = &r.new_state["playlists"][0];
-        assert_eq!(pl["cloudId"], "c-1");
-        assert_eq!(pl["isCloud"], true);
-        assert_eq!(pl["cloudCoverUrl"], "http://cover");
-        assert_eq!(pl["songPaths"], json!(["C:/Music/a.mp3"]));
-        assert_eq!(r.extra_songs.len(), 1);
-    }
-
-    #[test]
-    fn create_playlist_按_cloudId_命中既有歌单时走合并而非重复建单() {
-        let st = json!({ "playlists": [{
-            "id": "pl-1", "name": "已有", "songPaths": ["C:/Music/old.mp3"], "cloudId": "c-1",
-        }] });
-        let ops = json!([{
-            "type": "create_playlist",
-            "playlist": {
-                "id": "pl-1", "name": "云端歌单", "cloudId": "c-1",
-                "songs": [{ "path": "C:/Music/new.mp3", "title": "New", "artist": "A" }],
-            },
-        }]);
-
-        let r = run(&st, ops);
-
-        assert_eq!(r.created_playlists, 0);
-        assert_eq!(r.merged_playlists, 1);
-        let pl = &r.new_state["playlists"][0];
-        assert_eq!(pl["songPaths"], json!(["C:/Music/old.mp3", "C:/Music/new.mp3"]));
-        assert_eq!(pl["isCloud"], true);
-    }
-
-    #[test]
-    fn create_playlist_在_cloudId_缺失时按本地_id_兜底匹配() {
-        let st = json!({ "playlists": [{ "id": "pl-1", "name": "已有", "songPaths": [] }] });
-        let ops = json!([{
-            "type": "create_playlist",
-            "playlist": { "id": "pl-1", "name": "云端歌单", "cloudId": "c-1", "songs": [] },
-        }]);
-
-        let r = run(&st, ops);
-
-        assert_eq!(r.created_playlists, 0);
-        assert_eq!(r.merged_playlists, 1);
-        assert_eq!(r.new_state["playlists"][0]["cloudId"], "c-1");
-    }
-
-    #[test]
-    fn add_songs_只追加本地没有的歌曲并按_path_去重() {
-        let st = json!({ "playlists": [{
-            "id": "pl-1", "name": "已有", "songPaths": ["C:/Music/a.mp3"], "cloudId": "c-1",
-            "songs": [song("C:/Music/a.mp3", "Song A", "Artist", 180.0)],
-        }] });
-        let ops = json!([{
-            "type": "add_songs", "cloudId": "c-1",
-            "songs": [
-                { "path": "C:/Music/a.mp3", "title": "Song A", "artist": "Artist" },
-                { "path": "C:/Music/b.mp3", "title": "Song B", "artist": "Artist" },
-            ],
-        }]);
-
-        let r = run(&st, ops);
-
-        assert_eq!(r.added_songs, 1);
-        let pl = &r.new_state["playlists"][0];
-        assert_eq!(pl["songPaths"], json!(["C:/Music/a.mp3", "C:/Music/b.mp3"]));
-        assert_eq!(pl["songs"].as_array().unwrap().len(), 2);
-    }
-
-    #[test]
-    fn add_songs_过滤_cloudKeep_与_pendingDeleted_中的歌曲() {
-        let st = json!({
-            "playlists": [{ "id": "pl-1", "name": "已有", "songPaths": [], "cloudId": "c-1" }],
-            "cloudKeep": { "c-1": ["keep://1"] },
-            "pendingDeleted": { "c-1": ["pending://1"] },
-        });
-        let ops = json!([{
-            "type": "add_songs", "cloudId": "c-1",
-            "songs": [
-                { "path": "keep://1" },
-                { "path": "pending://1" },
-                { "path": "lx://ok/1" },
-            ],
-        }]);
-
-        let r = run(&st, ops);
-
-        assert_eq!(r.new_state["playlists"][0]["songPaths"], json!(["lx://ok/1"]));
-        assert_eq!(r.added_songs, 1);
-    }
-
-    #[test]
-    fn add_songs_无命中歌单时跳过() {
-        let st = json!({ "playlists": [] });
-        let ops = json!([{ "type": "add_songs", "cloudId": "missing", "songs": [{ "path": "lx://x/1" }] }]);
-
-        let r = run(&st, ops);
-
-        assert_eq!(r.merged_playlists, 0);
-        assert_eq!(r.new_state["playlists"].as_array().unwrap().len(), 0);
-    }
-
-    #[test]
-    fn add_songs_在_cloudId_未命中时按_id_字段兜底匹配() {
-        let st = json!({ "playlists": [{ "id": "pl-1", "name": "已有", "songPaths": [] }] });
-        let ops = json!([{
-            "type": "add_songs", "cloudId": "c-1", "id": "pl-1",
-            "songs": [{ "path": "lx://ok/1" }],
-        }]);
-
-        let r = run(&st, ops);
-
-        assert_eq!(r.new_state["playlists"][0]["cloudId"], "c-1");
-        assert_eq!(r.added_songs, 1);
-    }
-
-    #[test]
-    fn id_兜底命中时回写_cloudId_已有一致_cloudId_时不重复写() {
-        // 未命中 cloudId：回写
-        let st = json!({ "playlists": [{ "id": "pl-1", "name": "已有", "songPaths": [] }] });
-        let r = run(&st, json!([{ "type": "add_songs", "cloudId": "c-1", "id": "pl-1", "songs": [] }]));
-        assert_eq!(r.new_state["playlists"][0]["cloudId"], "c-1");
-
-        // 已有一致 cloudId：meta 为空，不覆盖
-        let st2 = json!({ "playlists": [{ "id": "pl-2", "name": "已有", "songPaths": ["a"], "cloudId": "c-9" }] });
-        let r2 = run(&st2, json!([{ "type": "add_songs", "cloudId": "c-9", "songs": [] }]));
-        assert_eq!(r2.new_state["playlists"][0]["cloudId"], "c-9");
-    }
-
-    #[test]
-    fn remove_songs_过滤墓碑路径_songPaths_与_songs_元数据同步清理() {
-        let st = json!({ "playlists": [{
-            "id": "pl-1", "name": "已有", "songPaths": ["a", "b", "c"], "cloudId": "c-1",
-            "songs": [song("a", "A", "x", 1.0), song("b", "B", "x", 1.0), song("c", "C", "x", 1.0)],
-        }] });
-        let ops = json!([{ "type": "remove_songs", "cloudId": "c-1", "paths": ["a", "c"] }]);
-
-        let r = run(&st, ops);
-
-        assert_eq!(r.removed_songs, 2);
-        let pl = &r.new_state["playlists"][0];
-        assert_eq!(pl["songPaths"], json!(["b"]));
-        let paths: Vec<&str> = pl["songs"].as_array().unwrap().iter().map(|s| s["path"].as_str().unwrap()).collect();
-        assert_eq!(paths, vec!["b"]);
-    }
-
-    #[test]
-    fn update_playlist_meta_只应用_patch_中出现的字段() {
-        let st = json!({ "playlists": [{
-            "id": "pl-1", "name": "已有", "songPaths": ["a"], "cloudId": "c-1",
-            "cloudCoverUrl": "http://old", "sourcePluginId": "p1",
-        }] });
-        let ops = json!([{
-            "type": "update_playlist_meta", "cloudId": "c-1",
-            "cloudCoverUrl": "http://new", "sourceUrl": "http://s",
-        }]);
-
-        let r = run(&st, ops);
-
-        let pl = &r.new_state["playlists"][0];
-        assert_eq!(pl["cloudCoverUrl"], "http://new");
-        assert_eq!(pl["sourceUrl"], "http://s");
-        assert_eq!(pl["sourcePluginId"], "p1");
-        assert_eq!(pl["songPaths"], json!(["a"]));
-    }
-
-    #[test]
-    fn 混合_ops_顺序应用且相互独立() {
-        let st = json!({ "playlists": [{ "id": "pl-1", "name": "已有", "songPaths": ["old"], "cloudId": "c-1" }] });
-        let ops = json!([
-            { "type": "update_playlist_meta", "cloudId": "c-1", "cloudCoverUrl": "http://cover" },
-            { "type": "add_songs", "cloudId": "c-1", "songs": [{ "path": "lx://1" }] },
-            { "type": "remove_songs", "cloudId": "c-1", "paths": ["old"] },
-            { "type": "create_playlist", "playlist": { "id": "pl-2", "name": "新歌单", "cloudId": "c-2", "songs": [] } },
-        ]);
-
-        let r = run(&st, ops);
-
-        assert_eq!(r.merged_playlists, 1);
-        assert_eq!(r.created_playlists, 1);
-        assert_eq!(r.removed_songs, 1);
-        let pl1 = &r.new_state["playlists"][0];
-        assert_eq!(pl1["songPaths"], json!(["lx://1"]));
-        assert_eq!(pl1["cloudCoverUrl"], "http://cover");
-        assert_eq!(r.new_state["playlists"][1]["isCloud"], true);
-    }
-
-    #[test]
-    fn 改名_lww_旧时间戳不覆盖本地新改名_新时间戳采纳云端() {
-        // 云端 renamedAt < 本地 renamedAt：保留本地 name，仅云端新时间戳不生效
-        let st = json!({ "playlists": [{
-            "id": "pl-1", "name": "本地新名", "songPaths": [], "cloudId": "c-1", "renamedAt": 200,
-        }] });
-        let ops = json!([{
-            "type": "update_playlist_meta", "cloudId": "c-1", "name": "云端旧名", "renamedAt": 100,
-        }]);
-        let r = run(&st, ops);
-        assert_eq!(r.new_state["playlists"][0]["name"], "本地新名");
-        assert_eq!(r.new_state["playlists"][0]["renamedAt"], 200);
-
-        // 云端 renamedAt >= 本地：采纳云端 name 与时间戳
-        let ops2 = json!([{
-            "type": "update_playlist_meta", "cloudId": "c-1", "name": "云端新名", "renamedAt": 300,
-        }]);
-        let r2 = run(&st, ops2);
-        assert_eq!(r2.new_state["playlists"][0]["name"], "云端新名");
-        assert_eq!(r2.new_state["playlists"][0]["renamedAt"], 300);
-
-        // 缺省 renamedAt 视为 0：本地已有改名不被覆盖
-        let st3 = json!({ "playlists": [{ "id": "pl-1", "name": "本地名", "songPaths": [], "cloudId": "c-1", "renamedAt": 5 }] });
-        let ops3 = json!([{ "type": "update_playlist_meta", "cloudId": "c-1", "name": "云端名" }]);
-        let r3 = run(&st3, ops3);
-        assert_eq!(r3.new_state["playlists"][0]["name"], "本地名");
-    }
-
-    #[test]
-    fn create_playlist_云端墓碑展开并过滤_pendingDeleted() {
-        let st = json!({
-            "playlists": [{ "id": "pl-1", "name": "已有", "songPaths": ["local//b.mp3"], "cloudId": "c-1" }],
-            "library": [song("local//b.mp3", "Song B", "Artist", 180.0)],
-            "pendingDeleted": { "c-1": ["C:/cloud/b.mp3"] },
-        });
-        let ops = json!([{
-            "type": "create_playlist",
-            "playlist": {
-                "id": "pl-1", "name": "云端歌单", "cloudId": "c-1",
-                "songs": [
-                    { "path": "C:/cloud/b.mp3", "title": "Song B", "artist": "Artist" },
-                    { "path": "C:/cloud/a.mp3", "title": "Song A", "artist": "Artist" },
-                ],
-                "deletedSongPaths": ["C:/cloud/b.mp3"],
-            },
-        }]);
-
-        let r = run(&st, ops);
-
-        // 墓碑按曲库匹配展开到本地路径 local//b.mp3，与 pendingDeleted 命中同一路径：
-        // 既有 songPaths 中的 b.mp3 被墓碑过滤，可见云歌曲只剩 a
-        assert_eq!(r.new_state["playlists"][0]["songPaths"], json!(["C:/cloud/a.mp3"]));
-    }
-
-    #[test]
-    fn 非法输入返回错误且未知_op_类型被忽略() {
-        assert!(apply_sync_ops(&json!(null), &json!([])).is_err());
-        assert!(apply_sync_ops(&json!({}), &json!({})).is_err());
-        assert!(apply_sync_ops(&json!({ "playlists": "x" }), &json!([])).is_err());
-
-        let st = json!({ "playlists": [] });
-        let r = run(&st, json!([
-            { "type": "future_op", "x": 1 },
-            { "type": "create_playlist", "playlist": { "id": "pl-1", "name": "新歌单", "songs": [] } },
-        ]));
-        assert_eq!(r.created_playlists, 1);
-    }
-}
+#[path = "playlist_sync_ops_apply_ops.rs"]
+mod apply_ops;
+use apply_ops::*;
+pub use apply_ops::*;

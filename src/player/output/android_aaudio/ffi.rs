@@ -1,5 +1,6 @@
 //! AAudio FFI 绑定：libaaudio.so 动态加载函数表、格式常量与采样格式转换。
 
+use crate::error::CoreError;
 // =========================================================================
 // AAudio FFI 常量
 // =========================================================================
@@ -90,14 +91,16 @@ pub struct AAudioLib {
     pub convert_result_to_text: FnConvertResultToText,
 }
 
+// SAFETY: AAudioLib 只持有 dlopen 得到的模块句柄与 C 函数指针，均可在线程间安全复制调用。
 unsafe impl Send for AAudioLib {}
 
 impl AAudioLib {
     /// 动态加载 libaaudio.so。失败时带出具体原因（dlerror / 缺失符号名），
     /// 避免上游只见「无法加载」而无法定位。
-    pub fn load() -> Result<Self, String> {
+    pub fn load() -> Result<Self, CoreError> {
+        // SAFETY: dlopen/dlsym 返回的句柄与符号指针在模块生命周期内有效，函数指针按 AAudio C ABI 转换。
         unsafe {
-            let name = b"libaaudio.so\0".as_ptr();
+            let name = c"libaaudio.so".as_ptr();
             let handle = libc::dlopen(name as *const _, libc::RTLD_NOW);
             if handle.is_null() {
                 let err = libc::dlerror();
@@ -106,7 +109,9 @@ impl AAudioLib {
                 } else {
                     std::ffi::CStr::from_ptr(err).to_string_lossy().into_owned()
                 };
-                return Err(format!("dlopen libaaudio.so 失败: {detail}"));
+                return Err(CoreError::from(format!(
+                    "dlopen libaaudio.so 失败: {detail}"
+                )));
             }
 
             macro_rules! sym {
@@ -121,7 +126,7 @@ impl AAudioLib {
                             std::ffi::CStr::from_ptr(err).to_string_lossy().into_owned()
                         };
                         libc::dlclose(handle);
-                        return Err(format!("dlsym {} 失败: {}", $name, detail));
+                        return Err(CoreError::from(format!("dlsym {} 失败: {}", $name, detail)));
                     }
                     std::mem::transmute::<*mut std::os::raw::c_void, $type>(ptr)
                 }};
@@ -175,10 +180,7 @@ impl AAudioLib {
                     "AAudioStreamBuilder_setDirection",
                     FnBuilderSetDirection
                 ),
-                builder_set_usage: opt_sym!(
-                    "AAudioStreamBuilder_setUsage",
-                    FnBuilderSetUsage
-                ),
+                builder_set_usage: opt_sym!("AAudioStreamBuilder_setUsage", FnBuilderSetUsage),
                 builder_set_content_type: opt_sym!(
                     "AAudioStreamBuilder_setContentType",
                     FnBuilderSetContentType
@@ -217,6 +219,9 @@ impl AAudioLib {
     /// 用公开 API（getFramesWritten/getFramesRead/getBufferSizeInFrames，API 26+）
     /// 组合计算，替代非公开符号 AAudioStream_getAvailableFrames（部分厂商 ROM
     /// 不导出该符号，dlsym 失败会导致整个 libaaudio 加载被判失败）。
+    /// # Safety
+    /// `stream` 必须是已成功打开且尚未关闭的 AAudioStream 指针。
+    #[allow(dead_code, reason = "跨端兼容/保留接口：供宿主薄壳或后续功能使用")]
     pub unsafe fn available_frames(&self, stream: *mut AAudioStream) -> i32 {
         let written = (self.stream_get_frames_written)(stream);
         let read = (self.stream_get_frames_read)(stream);
@@ -224,6 +229,9 @@ impl AAudioLib {
         buf - (written - read).clamp(0, buf as i64) as i32
     }
 
+    /// # Safety
+    /// `result` 必须为 AAudio 返回的结果码（或 AAudio 约定的合法值），
+    /// 返回的文本指针由 AAudio 静态持有直到模块卸载。
     pub unsafe fn result_text(&self, result: i32) -> String {
         let ptr = (self.convert_result_to_text)(result);
         if ptr.is_null() {

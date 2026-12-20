@@ -84,7 +84,7 @@ fn strip_bom_char(text: &str) -> String {
 
 /// 按优先级尝试各 CJK 编码，取打分最高者；全部失败则退化 lossy 解码。
 fn decode_with_cjk_fallbacks(bytes: &[u8]) -> String {
-    const CJK_CANDIDATES: [(&'static encoding_rs::Encoding, &str); 4] = [
+    const CJK_CANDIDATES: [(&encoding_rs::Encoding, &str); 4] = [
         (GBK, "GBK"),
         (BIG5, "Big5"),
         (SHIFT_JIS, "Shift_JIS"),

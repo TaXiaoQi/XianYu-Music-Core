@@ -1,3 +1,4 @@
+use crate::error::CoreError;
 use lofty::prelude::*;
 use lofty::tag::ItemKey;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -267,8 +268,7 @@ pub fn get_song_loudness_record(
     // get_song_loudness_record
     conn: &Connection,
     song_id: i64,
-) -> Result<Option<LoudnessRecord>, String> {
-    // 实现
+) -> Result<Option<LoudnessRecord>, CoreError> {
     let mut stmt = conn
         .prepare(
             "SELECT song_id, song_path, loudness_lufs, estimated_loudness_lufs, sample_peak, true_peak,
@@ -314,8 +314,7 @@ pub fn get_song_loudness_record(
 pub fn upsert_song_loudness_record(
     conn: &Connection,
     record: &LoudnessRecord,
-) -> Result<(), String> {
-    // 实现
+) -> Result<(), CoreError> {
     conn.execute(
         "INSERT INTO song_loudness (
             song_id, song_path, loudness_lufs, estimated_loudness_lufs, sample_peak, true_peak,
@@ -379,8 +378,7 @@ pub fn create_pending_loudness_record(
     song_path: &str,
     file_size: i64,
     file_modified_at: i64,
-) -> Result<(), String> {
-    // 实现
+) -> Result<(), CoreError> {
     conn.execute(
         "INSERT INTO song_loudness (
             song_id, song_path, file_size, file_modified_at, scan_source, scan_status
@@ -458,7 +456,7 @@ pub fn process_song_on_play(
     conn: &Connection,
     song_id: i64,
     song_path: &str,
-) -> Result<LoudnessRecord, String> {
+) -> Result<LoudnessRecord, CoreError> {
     let path = Path::new(song_path);
     let metadata = fs::metadata(path).map_err(|e| e.to_string())?;
     let file_size = metadata.len() as i64;

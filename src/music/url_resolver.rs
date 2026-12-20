@@ -1,3 +1,4 @@
+use crate::error::CoreError;
 // url_resolver.rs - LX 音源封面获取与 URL 缓存
 //
 // 播放直链解析由 Dart 编排层直接驱动插件引擎（对齐桌面端 lxUrlResolver 架构），
@@ -21,16 +22,16 @@ pub struct LxUrlSongInfo {
     pub hash: Option<String>,
     pub name: Option<String>,
     // 保留字段：仅随源插件 payload 解析，暂未消费
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "跨端兼容/保留接口：供宿主薄壳或后续功能使用")]
     pub singer: Option<String>,
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "跨端兼容/保留接口：供宿主薄壳或后续功能使用")]
     pub album_name: Option<String>,
     pub album_id: Option<serde_json::Value>,
     pub album_mid: Option<String>,
     pub copyright_id: Option<String>,
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "跨端兼容/保留接口：供宿主薄壳或后续功能使用")]
     pub str_media_mid: Option<String>,
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "跨端兼容/保留接口：供宿主薄壳或后续功能使用")]
     pub song_id: Option<serde_json::Value>,
     /// 音质 → { size, hash } 映射（KG 使用 hash 而非 songmid 解析 URL）
     #[serde(rename = "_types", default)]
@@ -88,11 +89,7 @@ static HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 
 fn http_client() -> &'static reqwest::Client {
     HTTP_CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            // SSRF 防护：每个跳转目标都需通过公网校验
-            .redirect(crate::security::ssrf::ssrf_redirect_policy())
-            // DNS pinning：连接复用校验时刻已钉住的公网 IP，杜绝 rebinding TOCTOU
-            .dns_resolver(crate::security::ssrf::pinned_dns_resolver())
+        crate::security::ssrf::outbound_client_builder(true)
             .build()
             .expect("failed to build url_resolver reqwest client")
     })
@@ -101,7 +98,8 @@ fn http_client() -> &'static reqwest::Client {
 // ==================== Cover URL Resolution ====================
 
 /// 通过 HTTP 请求获取文本响应（用于 KW 封面 URL）
-async fn http_get_text(url: &str, headers: &[(&str, &str)]) -> Result<(u16, String), String> {
+async fn http_get_text(url: &str, headers: &[(&str, &str)]) -> Result<(u16, String), CoreError> {
+    crate::security::ssrf::validate_outbound_url_strict(url).await?;
     let client = http_client();
 
     let mut req = client.get(url).timeout(Duration::from_secs(10));
@@ -119,7 +117,8 @@ async fn http_post_json(
     url: &str,
     body: &str,
     headers: &[(&str, &str)],
-) -> Result<serde_json::Value, String> {
+) -> Result<serde_json::Value, CoreError> {
+    crate::security::ssrf::validate_outbound_url_strict(url).await?;
     let client = http_client();
 
     let mut req = client
@@ -135,10 +134,12 @@ async fn http_post_json(
     let body_text = resp.text().await.map_err(|e| e.to_string())?;
 
     if status != 200 {
-        return Err(format!("HTTP {} for {}", status, url));
+        return Err(CoreError::from(format!("HTTP {} for {}", status, url)));
     }
 
-    serde_json::from_str(&body_text).map_err(|e| format!("Invalid JSON: {}", e))
+    serde_json::from_str(&body_text)
+        .map_err(|e| format!("Invalid JSON: {}", e))
+        .map_err(CoreError::from)
 }
 
 /// 将 kuwo 封面 URL 归一化为 https + img3.kuwo.cn 域名
@@ -262,7 +263,7 @@ pub async fn get_lx_cover_url(song_info: &LxUrlSongInfo) -> Option<String> {
             });
             let body_str = serde_json::to_string(&body).unwrap_or_default();
 
-            match http_post_json(
+            if let Ok(resp) = http_post_json(
                 "http://media.store.kugou.com/v1/get_res_privilege",
                 &body_str,
                 &[
@@ -274,26 +275,23 @@ pub async fn get_lx_cover_url(song_info: &LxUrlSongInfo) -> Option<String> {
             )
             .await
             {
-                Ok(resp) => {
-                    if resp.get("error_code").and_then(|c| c.as_i64()) == Some(0) {
-                        if let Some(info) = resp.pointer("/data/0/info") {
-                            if let Some(imgsize) = info.get("imgsize").and_then(|v| v.as_array()) {
-                                if let (Some(image), Some(first_size)) = (
-                                    info.get("image").and_then(|v| v.as_str()),
-                                    imgsize.first().and_then(|s| s.as_u64()),
-                                ) {
-                                    return Some(image.replace("{size}", &first_size.to_string()));
-                                }
+                if resp.get("error_code").and_then(|c| c.as_i64()) == Some(0) {
+                    if let Some(info) = resp.pointer("/data/0/info") {
+                        if let Some(imgsize) = info.get("imgsize").and_then(|v| v.as_array()) {
+                            if let (Some(image), Some(first_size)) = (
+                                info.get("image").and_then(|v| v.as_str()),
+                                imgsize.first().and_then(|s| s.as_u64()),
+                            ) {
+                                return Some(image.replace("{size}", &first_size.to_string()));
                             }
-                            if let Some(image) = info.get("image").and_then(|v| v.as_str()) {
-                                if !image.is_empty() {
-                                    return Some(image.to_string());
-                                }
+                        }
+                        if let Some(image) = info.get("image").and_then(|v| v.as_str()) {
+                            if !image.is_empty() {
+                                return Some(image.to_string());
                             }
                         }
                     }
                 }
-                Err(_) => {}
             }
             None
         }
@@ -401,12 +399,12 @@ pub async fn get_lx_cover_url(song_info: &LxUrlSongInfo) -> Option<String> {
 // ==================== FRB 包装层调用的辅助命令 ====================
 
 /// 获取 LX 音源封面 URL（由 api 层包装后暴露给 Dart）
-pub async fn get_lx_cover(song_info: LxUrlSongInfo) -> Result<Option<String>, String> {
+pub async fn get_lx_cover(song_info: LxUrlSongInfo) -> Result<Option<String>, CoreError> {
     Ok(get_lx_cover_url(&song_info).await)
 }
 
 /// 清除 URL 缓存（由 api 层包装后暴露给 Dart）
-pub async fn clear_lx_url_cache() -> Result<(), String> {
+pub async fn clear_lx_url_cache() -> Result<(), CoreError> {
     let mut cache = url_cache().write().await;
     cache.clear();
     Ok(())
@@ -455,7 +453,7 @@ fn normalize_name(name: &str) -> String {
 /// 拆分歌手名：支持 、,/& 等分隔符，返回小写数组
 fn split_artists(singer: &str) -> Vec<String> {
     singer
-        .split(|c| matches!(c, '、' | ',' | '/' | '&'))
+        .split(['、', ',', '/', '&'])
         .flat_map(|s| s.split("feat."))
         .map(|s| s.trim().to_lowercase())
         .filter(|s| !s.is_empty())
@@ -533,10 +531,7 @@ fn extract_primary_artist(artist: &str) -> String {
         return String::new();
     }
     // 取第一个歌手
-    let first = artist
-        .split(|c| matches!(c, '、' | ',' | '/' | '&'))
-        .next()
-        .unwrap_or("");
+    let first = artist.split(['、', ',', '/', '&']).next().unwrap_or("");
     let trimmed = first.trim();
     if trimmed.is_empty() || trimmed == "未知歌手" {
         return String::new();
@@ -558,7 +553,7 @@ pub async fn find_alternative_lx_source(
     song_artist: String,
     song_duration: f64,
     failed_sources: Vec<String>,
-) -> Result<Option<AlternativeSourceResult>, String> {
+) -> Result<Option<AlternativeSourceResult>, CoreError> {
     let target_name = normalize_name(&song_name);
     if target_name.is_empty() {
         return Ok(None);

@@ -10,6 +10,7 @@
 //! 因为不做 look-ahead，静音段的前 `keep_ms` 会照常输出、之后才开始丢，
 //! 音频不会整体延后，MV 音画同步不受影响。
 
+use crate::error::CoreError;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -242,7 +243,7 @@ where
         }
     }
 
-    fn try_seek(&mut self, pos: Duration) -> Result<(), String> {
+    fn try_seek(&mut self, pos: Duration) -> Result<(), CoreError> {
         // 跳转后按新位置重新开始判定
         self.reset_segment_state();
         self.carry.clear();
@@ -283,7 +284,7 @@ mod tests {
             self.idx = end;
             Some(out)
         }
-        fn try_seek(&mut self, _pos: Duration) -> Result<(), String> {
+        fn try_seek(&mut self, _pos: Duration) -> Result<(), CoreError> {
             Ok(())
         }
     }
@@ -418,7 +419,8 @@ mod tests {
         push_seg(&mut src, false, 200, 0.5);
         let counter = Arc::new(AtomicU64::new(0));
         let state = Arc::new(SkipSilenceState::new(false, -45.0, 300, counter.clone()));
-        let mut p = SilenceSkipProducer::new(FakeProducer::new(src, 64), CH as u16, RATE, state.clone());
+        let mut p =
+            SilenceSkipProducer::new(FakeProducer::new(src, 64), CH as u16, RATE, state.clone());
         state.apply(true, -45.0, 300);
         let out = drain(&mut p);
         assert_eq!(frames(&out), 500, "运行期打开后应开始压缩静音");

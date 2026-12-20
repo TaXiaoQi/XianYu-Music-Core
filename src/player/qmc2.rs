@@ -8,6 +8,7 @@
 //! Based on the algorithm from jixunmoe/qmc2-rust, bczhc/qmc-decrypt,
 //! and ownlight6/qmc-decoder.
 
+use crate::error::CoreError;
 use base64::Engine;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
@@ -52,7 +53,7 @@ fn tea_decrypt_ecb(input: &[u8], key: &[u8; 16]) -> [u8; 8] {
 /// Format: PadLen(1) + Padding(0-7) + Salt(2) + Body(var) + Zero(7)
 /// Returns the Body (decrypted key) on success.
 fn tc_tea_decrypt(ciphertext: &[u8], key: &[u8; 16]) -> Option<Vec<u8>> {
-    if ciphertext.len() % 8 != 0 || ciphertext.len() < 16 {
+    if !ciphertext.len().is_multiple_of(8) || ciphertext.len() < 16 {
         return None;
     }
 
@@ -178,14 +179,14 @@ fn derive_tea_key(ekey_header: &[u8]) -> [u8; 16] {
 }
 
 /// Parse a base64-encoded ekey and derive the raw decryption key.
-fn parse_ekey(ekey: &str) -> Result<Vec<u8>, String> {
+fn parse_ekey(ekey: &str) -> Result<Vec<u8>, CoreError> {
     let ekey_trimmed = ekey.trim_matches(char::from(0));
     let ekey_decoded = base64::engine::general_purpose::STANDARD
         .decode(ekey_trimmed)
         .map_err(|e| format!("ekey base64 decode error: {}", e))?;
 
     if ekey_decoded.is_empty() {
-        return Err("ekey is empty".to_string());
+        return Err(CoreError::from("ekey is empty".to_string()));
     }
 
     // Check for EncV2 prefix
@@ -209,7 +210,7 @@ fn parse_ekey(ekey: &str) -> Result<Vec<u8>, String> {
     };
 
     if ekey_decoded.len() < 8 {
-        return Err("ekey too short (< 8 bytes)".to_string());
+        return Err(CoreError::from("ekey too short (< 8 bytes)".to_string()));
     }
 
     let (header, body) = ekey_decoded.split_at(8);
@@ -423,7 +424,7 @@ fn qmc1_get_mask(offset: usize) -> u8 {
 }
 
 /// QMC1 in-place decryption (no ekey needed).
-#[allow(dead_code)]
+#[allow(dead_code, reason = "跨端兼容/保留接口：供宿主薄壳或后续功能使用")]
 pub fn qmc1_decrypt(data: &mut [u8]) {
     for (i, byte) in data.iter_mut().enumerate() {
         *byte ^= qmc1_get_mask(i);
@@ -434,7 +435,7 @@ pub fn qmc1_decrypt(data: &mut [u8]) {
 // Unified QMC crypto
 // ============================================================
 
-#[allow(dead_code)]
+#[allow(dead_code, reason = "跨端兼容/保留接口：供宿主薄壳或后续功能使用")]
 enum QmcCryptoInner {
     Map(Qmc2MapCrypto),
     Rc4(Qmc2Rc4Crypto),
@@ -447,7 +448,7 @@ pub struct QmcCrypto {
 
 impl QmcCrypto {
     /// Create from a base64-encoded ekey (QMC2).
-    pub fn from_ekey(ekey: &str) -> Result<Self, String> {
+    pub fn from_ekey(ekey: &str) -> Result<Self, CoreError> {
         let key = parse_ekey(ekey)?;
         if key.len() > 300 {
             Ok(Self {
@@ -461,7 +462,7 @@ impl QmcCrypto {
     }
 
     /// Create QMC1 crypto (no ekey).
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "跨端兼容/保留接口：供宿主薄壳或后续功能使用")]
     pub fn qmc1() -> Self {
         Self {
             inner: QmcCryptoInner::Qmc1,
@@ -579,7 +580,7 @@ pub fn extract_ekey_from_footer(data: &[u8]) -> Option<String> {
     let last_4 = &data[data.len() - 4..];
     let key_size = u32::from_le_bytes([last_4[0], last_4[1], last_4[2], last_4[3]]) as usize;
     // Sanity check: key size should be reasonable (32-1024 bytes for base64 ekey)
-    if key_size >= 32 && key_size <= 2048 && data.len() >= 4 + key_size {
+    if (32..=2048).contains(&key_size) && data.len() >= 4 + key_size {
         let ekey_bytes = &data[data.len() - 4 - key_size..data.len() - 4];
         let ekey_str = String::from_utf8_lossy(ekey_bytes).to_string();
         // Verify it looks like base64
@@ -594,7 +595,7 @@ pub fn extract_ekey_from_footer(data: &[u8]) -> Option<String> {
     None
 }
 
-#[allow(dead_code)]
+#[allow(dead_code, reason = "跨端兼容/保留接口：供宿主薄壳或后续功能使用")]
 fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
@@ -664,6 +665,8 @@ pub fn inner_audio_extension(ext: &str) -> Option<&'static str> {
         "qmcflac" | "mflac" | "mflac0" => "flac",
         "qmc0" | "qmc3" => "mp3",
         "qmc2" | "qmcogg" | "mgg" | "mgg0" | "mggl" => "ogg",
+        // mnac：JOOX / QQ 车机 IOT（CgiGetEVkey）加密 AAC，同 QMC2 流密码
+        "mnac" | "mkaac" => "aac",
         _ => return None,
     })
 }
@@ -677,6 +680,8 @@ pub fn is_qmc_extension(ext: &str) -> bool {
             | "mggl"
             | "mflac"
             | "mflac0"
+            | "mnac"
+            | "mkaac"
             | "qmc0"
             | "qmc2"
             | "qmc3"
@@ -747,65 +752,5 @@ pub fn detect_audio_extension(header: &[u8]) -> Option<&'static str> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_simple_make_key() {
-        let result = simple_make_key(106, 8);
-        assert_eq!(result, vec![0x69, 0x56, 0x46, 0x38, 0x2b, 0x20, 0x15, 0x0b]);
-    }
-
-    #[test]
-    fn test_derive_tea_key() {
-        let ekey_header = [0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8];
-        let tea_key = derive_tea_key(&ekey_header);
-        assert_eq!(
-            tea_key,
-            [
-                0x69, 0xf1, 0x56, 0xf2, 0x46, 0xf3, 0x38, 0xf4, 0x2b, 0xf5, 0x20, 0xf6, 0x15, 0xf7,
-                0x0b, 0xf8
-            ]
-        );
-    }
-
-    #[test]
-    fn test_qmc1_decrypt_reversible() {
-        let original = b"Hello, World! This is a test of QMC1 decryption.";
-        let mut data = original.to_vec();
-        qmc1_decrypt(&mut data);
-        assert_ne!(&data[..], &original[..]);
-        qmc1_decrypt(&mut data);
-        assert_eq!(&data[..], &original[..]);
-    }
-
-    #[test]
-    fn test_qmc1_first_mask() {
-        assert_eq!(qmc1_get_mask(0), 0xC3);
-        assert_eq!(qmc1_get_mask(1), 0x4A);
-    }
-
-    #[test]
-    fn test_qmc2_map_scramble() {
-        let key = [
-            0x41u8, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4A, 0x4B, 0x4C, 0x4D, 0x4E,
-            0x4F, 0x50,
-        ];
-        let crypto = Qmc2MapCrypto::new(&key);
-        let mut data = [0u8; 16];
-        crypto.decrypt(0, &mut data);
-        assert_eq!(
-            data,
-            [
-                0x3F, 0x8A, 0xC1, 0x49, 0x3F, 0x49, 0xC1, 0x8A, 0x3F, 0x8A, 0xC1, 0x49, 0x3F, 0x49,
-                0xC1, 0x8A
-            ]
-        );
-    }
-
-    #[test]
-    fn test_rc4_hash_base() {
-        let hash = Qmc2Rc4Crypto::calc_hash_base(&[1u8, 99]);
-        assert_eq!(hash, 1);
-    }
-}
+#[path = "qmc2_tests.rs"]
+mod tests;

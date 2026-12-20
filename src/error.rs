@@ -3,7 +3,7 @@
 //! 设计决策（向后兼容说明）：
 //! - Tauri 对命令 `Err` 分支会把整个错误值序列化后交给前端，因此前端拿到的
 //!   将是 `{ "code": "io", "message": "..." }` 这样的 **JSON 对象**，而不是
-//!   之前 `Result<T, String>` 时代的纯字符串。前端收口层
+//!   之前 `Result<T, CoreError>` 时代的纯字符串。前端收口层
 //!   （src/services/tauri/invoke.ts）负责把对象与遗留字符串统一归一化。
 //! - `code` 序列化为 camelCase 字符串（如 `notFound` / `invalidArgument`），
 //!   未知代码字符串会被归并为 `internal`；历史遗留的任意大写代码串
@@ -50,7 +50,7 @@ impl ErrorCode {
     }
 
     /// 从字符串还原错误码；未知值归并为 `internal`。
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "跨端兼容/保留接口：供宿主薄壳或后续功能使用")]
     pub fn from_lossy(s: &str) -> Self {
         match s {
             "io" | "IO_ERROR" => ErrorCode::Io,
@@ -78,7 +78,7 @@ impl fmt::Display for ErrorCode {
 }
 
 /// 统一命令错误类型：对外序列化为 `{ "code": "...", "message": "...", "detail"? }`。
-#[derive(Serialize, Debug, Clone)]
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
 pub struct CommandError {
     /// 机器可读错误码（camelCase 字符串）。
     pub code: ErrorCode,
@@ -99,16 +99,16 @@ impl CommandError {
         }
     }
 
-    /// 兼容遗留代码：原样保留任意大写/自定义代码串（序列化仍走字符串）。
-    #[allow(dead_code)]
+    /// 兼容遗留调用方的构造入口：行为与 [`CommandError::new`] 相同，
+    /// 代码串按 [`ErrorCode::from_lossy`] 归一（未知/自定义代码归并为 `internal`），
+    /// 不再保留任意自定义代码串。
+    #[allow(dead_code, reason = "跨端兼容/保留接口：供宿主薄壳或后续功能使用")]
     pub fn custom(code: impl AsRef<str>, message: impl Into<String>) -> Self {
-        // custom 语义需要自由字符串，这里借 Display 包装不可行——
-        // 故直接以 internal 之外的途径不支持；保留接口占位并在转换时归并。
         Self::new(code, message)
     }
 
     /// 附带补充细节。
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "跨端兼容/保留接口：供宿主薄壳或后续功能使用")]
     pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = Some(detail.into());
         self
@@ -163,21 +163,125 @@ impl fmt::Display for CommandError {
 
 impl std::error::Error for CommandError {}
 
+/// 核心层统一错误别名：核心模块 `Result<T, CoreError>` 与跨端命令边界
+/// `CommandError` 同构，序列化形态为 `{code, message, detail?}`。
+pub type CoreError = CommandError;
+
+impl std::ops::Deref for CommandError {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.message
+    }
+}
+
+impl AsRef<str> for CommandError {
+    fn as_ref(&self) -> &str {
+        &self.message
+    }
+}
+
+impl PartialEq<str> for CommandError {
+    fn eq(&self, other: &str) -> bool {
+        self.message == other
+    }
+}
+
+impl PartialEq<&str> for CommandError {
+    fn eq(&self, other: &&str) -> bool {
+        self.message == *other
+    }
+}
+
+impl PartialEq<String> for CommandError {
+    fn eq(&self, other: &String) -> bool {
+        self.message == *other
+    }
+}
+
+impl From<CommandError> for String {
+    fn from(err: CommandError) -> Self {
+        err.message
+    }
+}
+
+/// 把历史 `String` 错误文案做保守归类：仅识别高置信关键词，未知一律 `Internal`。
+/// 新代码应直接用带语义的构造器（`invalid_argument`/`not_found` 等），不依赖该启发式。
+fn classify_legacy_message(message: &str) -> ErrorCode {
+    let lower = message.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| lower.contains(w));
+    if has(&["超时", "timeout", "timed out"]) {
+        return ErrorCode::Timeout;
+    }
+    if has(&[
+        "未授权",
+        "unauthorized",
+        "401",
+        "403",
+        "鉴权失败",
+        "认证失败",
+        "登录失效",
+    ]) {
+        return ErrorCode::Unauthorized;
+    }
+    if has(&["不支持", "unsupported", "not supported"]) {
+        return ErrorCode::Unsupported;
+    }
+    if has(&[
+        "不存在",
+        "未找到",
+        "找不到",
+        "not found",
+        "no such",
+        "missing",
+    ]) {
+        return ErrorCode::NotFound;
+    }
+    if has(&[
+        "无效",
+        "非法",
+        "格式异常",
+        "解析失败",
+        "invalid",
+        "malformed",
+    ]) {
+        return ErrorCode::InvalidArgument;
+    }
+    if has(&[
+        "网络",
+        "请求失败",
+        "连接失败",
+        "connection",
+        "dns",
+        "network",
+    ]) {
+        return ErrorCode::Network;
+    }
+    ErrorCode::Internal
+}
+
 impl From<String> for CommandError {
     fn from(err: String) -> Self {
-        Self::internal(err)
+        let code = classify_legacy_message(&err);
+        Self::of(code, err)
     }
 }
 
 impl From<&str> for CommandError {
     fn from(err: &str) -> Self {
-        Self::internal(err)
+        let code = classify_legacy_message(err);
+        Self::of(code, err.to_string())
     }
 }
 
 impl From<io::Error> for CommandError {
     fn from(err: io::Error) -> Self {
         Self::io(err.to_string()).with_detail(err.kind().to_string())
+    }
+}
+
+impl From<xy_plugin_host::error::HostError> for CommandError {
+    fn from(err: xy_plugin_host::error::HostError) -> Self {
+        Self::internal(err.message)
     }
 }
 
@@ -229,8 +333,37 @@ mod tests {
 
     #[test]
     fn from字符串默认internal() {
-        assert_eq!(CommandError::from(String::from("坏")).code, ErrorCode::Internal);
+        assert_eq!(
+            CommandError::from(String::from("坏")).code,
+            ErrorCode::Internal
+        );
         assert_eq!(CommandError::from("坏").code, ErrorCode::Internal);
+    }
+
+    #[test]
+    fn from字符串高置信归类() {
+        assert_eq!(
+            CommandError::from("请求超时".to_string()).code,
+            ErrorCode::Timeout
+        );
+        assert_eq!(
+            CommandError::from("文件不存在: x".to_string()).code,
+            ErrorCode::NotFound
+        );
+        assert_eq!(
+            CommandError::from("非法的 JSON".to_string()).code,
+            ErrorCode::InvalidArgument
+        );
+        assert_eq!(
+            CommandError::from("网络请求失败: reset".to_string()).code,
+            ErrorCode::Network
+        );
+        assert_eq!(
+            CommandError::from("unauthorized token".to_string()).code,
+            ErrorCode::Unauthorized
+        );
+        // 显式构造优先，不受文案影响
+        assert_eq!(CommandError::internal("请求超时").code, ErrorCode::Internal);
     }
 
     #[test]
@@ -244,7 +377,10 @@ mod tests {
         let io_err = io::Error::new(io::ErrorKind::NotFound, "no file");
         assert_eq!(CommandError::from(io_err).code, ErrorCode::Io);
         let json_err = serde_json::from_str::<()>("{bad").unwrap_err();
-        assert_eq!(CommandError::from(json_err).code, ErrorCode::InvalidArgument);
+        assert_eq!(
+            CommandError::from(json_err).code,
+            ErrorCode::InvalidArgument
+        );
         let db_err = rusqlite::Error::InvalidColumnName("x".into());
         assert_eq!(CommandError::from(db_err).code, ErrorCode::Internal);
     }

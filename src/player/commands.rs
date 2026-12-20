@@ -8,6 +8,7 @@
 //! 说明：移动端常规播放由 Flutter 侧 just_audio 负责，Rust 仅接管 USB 独占
 //! 直出（AAudio）。因此本命令层面向独占引擎；对常规播放无副作用。
 
+use crate::error::CoreError;
 use crate::player::output;
 
 /// 统一播放命令。
@@ -74,7 +75,7 @@ pub enum PlaybackCommand {
 /// 统一分发入口。
 ///
 /// `Play` 返回设备名；其余返回空串。错误返回 `Err`（含「未处于独占播放」）。
-pub fn dispatch_playback_command(cmd: PlaybackCommand) -> Result<String, String> {
+pub fn dispatch_playback_command(cmd: PlaybackCommand) -> Result<String, CoreError> {
     match cmd {
         PlaybackCommand::Play {
             path,

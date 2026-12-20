@@ -24,6 +24,12 @@ pub struct ShaperRack {
     lofi_held: Vec<f32>,
 }
 
+impl Default for ShaperRack {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ShaperRack {
     // ShaperRack
     pub fn new() -> Self {
@@ -190,11 +196,15 @@ impl ShaperRack {
 }
 
 /// 极简伪随机噪声（0..1），避免引入 rand 依赖
+#[allow(
+    clippy::missing_const_for_thread_local,
+    reason = "已使用 const 初始化块，部分目标平台 clippy 会误报"
+)]
 fn pseudo_noise() -> f32 {
     // 伪随机噪声
     use std::cell::Cell;
     thread_local! {
-            static STATE: Cell<u32> = Cell::new(0x12345678);
+            static STATE: Cell<u32> = const { Cell::new(0x12345678) };
     }
     STATE.with(|s| {
         let mut x = s.get();

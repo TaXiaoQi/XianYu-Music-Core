@@ -1,8 +1,7 @@
 use super::*;
+use crate::error::CoreError;
 
-pub fn aggregate_behavior_stats(
-    conn: &rusqlite::Connection,
-) -> Result<BehaviorStats, String> {
+pub fn aggregate_behavior_stats(conn: &rusqlite::Connection) -> Result<BehaviorStats, CoreError> {
     ensure_statistics_aggregates(conn)?;
 
     let global = query_global_stats(conn)?;
@@ -149,7 +148,7 @@ pub fn insert_history_event(
     played_at: i64,
     played_seconds: i64,
     event: &str,
-) -> Result<(), String> {
+) -> Result<(), CoreError> {
     // song_id 允许为空（在线歌曲 lx:///plugin:// 不在本地 songs 表），
     // 对齐 record_play：无条件写历史，缺失时 song_id 落 NULL，否则最近播放对在线歌曲失效。
     let song_id = lookup_song_id(conn, normalized_path);
@@ -163,20 +162,20 @@ pub fn insert_history_event(
     Ok(())
 }
 
-pub fn add_to_history(conn: &rusqlite::Connection, song_path: String) -> Result<(), String> {
+pub fn add_to_history(conn: &rusqlite::Connection, song_path: String) -> Result<(), CoreError> {
     let normalized_path = normalize_path(&song_path);
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64;
 
-    insert_history_event(&conn, &normalized_path, now, 0, "recent")
+    insert_history_event(conn, &normalized_path, now, 0, "recent")
 }
 
 pub fn import_recent_history(
     conn: &mut rusqlite::Connection,
     entries: Vec<RecentHistoryImportEntry>,
-) -> Result<(), String> {
+) -> Result<(), CoreError> {
     if entries.is_empty() {
         return Ok(());
     }
@@ -200,13 +199,15 @@ pub fn import_recent_history(
         insert_history_event(&tx, &song_path, played_at, 0, "recent")?;
     }
 
-    tx.commit().map_err(|e| e.to_string())
+    tx.commit()
+        .map_err(|e| e.to_string())
+        .map_err(CoreError::from)
 }
 
 pub fn get_recent_history(
     conn: &rusqlite::Connection,
     limit: Option<usize>,
-) -> Result<Vec<RecentHistoryEntry>, String> {
+) -> Result<Vec<RecentHistoryEntry>, CoreError> {
     let max_rows = limit.unwrap_or(1000).clamp(1, 5000) as i64;
 
     // 直接按 song_path 分组，不 JOIN songs：在线歌曲（lx:///plugin://）song_id

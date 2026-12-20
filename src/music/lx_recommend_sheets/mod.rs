@@ -1,3 +1,4 @@
+use crate::error::CoreError;
 // lx_recommend_sheets - LX 推荐歌单数据（推荐歌单元数据链路的固定原生实现）
 //
 // 与 MF 插件协议同名：getRecommendSheetTags / getRecommendSheetsByTag，聚合
@@ -130,13 +131,16 @@ pub async fn lx_recommend_sheets_by_tag(
     tag_id: &str,
     digest: &str,
     page: u32,
-) -> Result<LxRecommendSheetsResult, String> {
+) -> Result<LxRecommendSheetsResult, CoreError> {
     match source {
         "wy" => wy::wy_sheets_by_tag(tag_id, page).await,
         "kg" => kg::kg_sheets_by_tag(tag_id, page).await,
         "kw" => kw::kw_sheets_by_tag(tag_id, digest, page).await,
         "tx" => tx::tx_sheets_by_tag(tag_id, page).await,
-        _ => Err(format!("Unknown LX recommend source: {}", source)),
+        _ => Err(CoreError::from(format!(
+            "Unknown LX recommend source: {}",
+            source
+        ))),
     }
 }
 

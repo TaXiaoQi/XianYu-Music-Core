@@ -1,3 +1,4 @@
+use crate::error::CoreError;
 // 歌单导入咪咕平台实现：对齐咪咕 mf 插件 getMusicSheetInfo 的歌单接口
 // （app.c.nf.migu.cn MIGUM2.0 queryMusicListSongs.do，30 条/页翻页取全）。
 // 条目解析对齐插件 formatMusicSheetItem：artists 拼接、albumImgs 封面、
@@ -57,7 +58,7 @@ fn get_mg_list_id(raw_id: &str) -> Option<String> {
 
 // ==================== 主流程 ====================
 
-pub(super) async fn get_list_detail_mg(raw_id: &str) -> Result<PlaylistImportResult, String> {
+pub(super) async fn get_list_detail_mg(raw_id: &str) -> Result<PlaylistImportResult, CoreError> {
     let id = match get_mg_list_id(raw_id) {
         Some(id) if !id.is_empty() => id,
         _ => return Ok(PlaylistImportResult::empty("mg")),
@@ -96,7 +97,7 @@ pub(super) async fn get_list_detail_mg(raw_id: &str) -> Result<PlaylistImportRes
                 })
                 .unwrap_or_else(|| "unknown".to_string());
             if page == 1 {
-                return Err(format!("咪咕歌单获取失败: code={code}"));
+                return Err(CoreError::from(format!("咪咕歌单获取失败: code={code}")));
             }
             // 首页成功后的异常页按结尾处理，保留已取曲目
             break;
@@ -210,7 +211,7 @@ fn fallback_artist(item: &Value) -> String {
 }
 
 /// 顺序取首个非空字符串字段（数字按原样转字符串）
-fn first_non_empty_str<'a>(item: &'a Value, keys: &[&str]) -> Option<String> {
+fn first_non_empty_str(item: &Value, keys: &[&str]) -> Option<String> {
     for key in keys {
         match item.get(*key) {
             Some(Value::String(s)) if !s.is_empty() => return Some(s.clone()),

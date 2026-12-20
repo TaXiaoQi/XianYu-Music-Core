@@ -20,16 +20,16 @@
 //! 对外入口为 [`SoundEffectBlockProcessor`]：对一块交错 PCM 批量处理，
 //! 状态（混响/延迟/包络）在单次 `process_block` 调用内保持。
 
-pub mod channel; // 实现
-pub mod convolution; // 实现（FFT 卷积混响引擎，自桌面端下沉）
-pub mod dsp; // 实现
-pub mod phase_vocoder; // 实现（相位声码器变速，自桌面端下沉）
-pub mod dynamics; // 实现
-pub mod modulation; // 实现
-pub mod pitch; // 实现
-pub mod reverb; // 实现
-pub mod shaper; // 实现
-pub mod spatial; // 实现
+pub mod channel;
+pub mod convolution;
+pub mod dsp;
+pub mod dynamics;
+pub mod modulation;
+pub mod phase_vocoder;
+pub mod pitch;
+pub mod reverb;
+pub mod shaper;
+pub mod spatial;
 
 use serde::{Deserialize, Serialize};
 

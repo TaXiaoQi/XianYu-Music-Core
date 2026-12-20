@@ -11,6 +11,7 @@
 //! `LeaderboardEntry.fromJson` 的键约定一致；桌面端适配层做 snake→camel
 //! 的薄映射。
 
+use crate::error::CoreError;
 use serde_json::{Map, Value};
 
 fn normalize_entry(raw: &Value, viewer_ciyuanxi_id: Option<&str>) -> Option<Value> {
@@ -45,14 +46,25 @@ fn normalize_entry(raw: &Value, viewer_ciyuanxi_id: Option<&str>) -> Option<Valu
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string(),
-        obj.get("avatar").and_then(Value::as_str).unwrap_or_default().to_string(),
+        obj.get("avatar")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
         obj.get("duration").and_then(Value::as_i64).unwrap_or(0),
         is_me,
     ))
 }
 
 #[allow(clippy::too_many_arguments)]
-fn json_entry(rank: i64, username: String, nickname: String, cyid: String, avatar: String, duration: i64, is_me: bool) -> Value {
+fn json_entry(
+    rank: i64,
+    username: String,
+    nickname: String,
+    cyid: String,
+    avatar: String,
+    duration: i64,
+    is_me: bool,
+) -> Value {
     let mut m = Map::new();
     m.insert("rank".into(), Value::from(rank));
     m.insert("username".into(), Value::from(username));
@@ -72,24 +84,28 @@ fn json_entry(rank: i64, username: String, nickname: String, cyid: String, avata
 pub fn normalize_leaderboard_payload(
     payload_json: &str,
     viewer_ciyuanxi_id: Option<&str>,
-) -> Result<String, String> {
+) -> Result<String, CoreError> {
     let payload: Value =
         serde_json::from_str(payload_json).map_err(|e| format!("排行榜 payload 解析失败: {e}"))?;
     let obj = payload
         .as_object()
         .ok_or_else(|| "排行榜 payload 必须是 JSON 对象".to_string())?;
-    let has_viewer = viewer_ciyuanxi_id
-        .map(|s| !s.is_empty())
-        .unwrap_or(false);
+    let has_viewer = viewer_ciyuanxi_id.map(|s| !s.is_empty()).unwrap_or(false);
 
     let leaderboard: Vec<Value> = obj
         .get("leaderboard")
         .and_then(Value::as_array)
-        .map(|arr| arr.iter().filter_map(|e| normalize_entry(e, viewer_ciyuanxi_id)).collect())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|e| normalize_entry(e, viewer_ciyuanxi_id))
+                .collect()
+        })
         .unwrap_or_default();
 
     let me = if has_viewer {
-        obj.get("me").filter(|v| v.is_object()).and_then(|v| normalize_entry(v, viewer_ciyuanxi_id))
+        obj.get("me")
+            .filter(|v| v.is_object())
+            .and_then(|v| normalize_entry(v, viewer_ciyuanxi_id))
     } else {
         None
     };

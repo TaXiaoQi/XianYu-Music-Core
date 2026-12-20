@@ -1,4 +1,5 @@
 use super::*;
+use crate::error::CoreError;
 
 // =====================================================
 // 辅助函数
@@ -209,17 +210,19 @@ pub fn now_unix_millis() -> i128 {
         .as_millis() as i128
 }
 
-pub fn now_iso_timestamp() -> Result<String, String> {
+pub fn now_iso_timestamp() -> Result<String, CoreError> {
     OffsetDateTime::now_utc()
         .format(&Rfc3339)
         .map_err(|e| e.to_string())
+        .map_err(CoreError::from)
 }
 
-pub fn unix_seconds_to_iso(timestamp: i64) -> Result<String, String> {
+pub fn unix_seconds_to_iso(timestamp: i64) -> Result<String, CoreError> {
     OffsetDateTime::from_unix_timestamp(timestamp)
         .map_err(|e| e.to_string())?
         .format(&Rfc3339)
         .map_err(|e| e.to_string())
+        .map_err(CoreError::from)
 }
 
 pub fn normalize_identity_text(value: &str) -> String {
@@ -321,34 +324,30 @@ pub fn derive_play_flags(listened_ms: i64, duration_ms: i64) -> (bool, bool) {
     (is_full_play, is_skip)
 }
 
-pub fn sqlite_local_date(
-    conn: &rusqlite::Connection,
-    played_at: i64,
-) -> Result<String, String> {
+pub fn sqlite_local_date(conn: &rusqlite::Connection, played_at: i64) -> Result<String, CoreError> {
     conn.query_row(
         "SELECT strftime('%Y-%m-%d', ?1, 'unixepoch', 'localtime')",
         [played_at],
         |row| row.get(0),
     )
     .map_err(|e| e.to_string())
+    .map_err(CoreError::from)
 }
 
-pub fn sqlite_local_hour(
-    conn: &rusqlite::Connection,
-    played_at: i64,
-) -> Result<i64, String> {
+pub fn sqlite_local_hour(conn: &rusqlite::Connection, played_at: i64) -> Result<i64, CoreError> {
     conn.query_row(
         "SELECT CAST(strftime('%H', ?1, 'unixepoch', 'localtime') AS INTEGER)",
         [played_at],
         |row| row.get(0),
     )
     .map_err(|e| e.to_string())
+    .map_err(CoreError::from)
 }
 
 pub fn get_statistics_meta(
     conn: &rusqlite::Connection,
     key: &str,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, CoreError> {
     conn.query_row(
         "SELECT value FROM statistics_meta WHERE key = ?1",
         [key],
@@ -356,13 +355,14 @@ pub fn get_statistics_meta(
     )
     .optional()
     .map_err(|e| e.to_string())
+    .map_err(CoreError::from)
 }
 
 pub fn set_statistics_meta(
     conn: &rusqlite::Connection,
     key: &str,
     value: &str,
-) -> Result<(), String> {
+) -> Result<(), CoreError> {
     conn.execute(
         "INSERT INTO statistics_meta (key, value)
          VALUES (?1, ?2)
@@ -373,7 +373,7 @@ pub fn set_statistics_meta(
     Ok(())
 }
 
-pub fn clear_aggregate_statistics(conn: &rusqlite::Connection) -> Result<(), String> {
+pub fn clear_aggregate_statistics(conn: &rusqlite::Connection) -> Result<(), CoreError> {
     conn.execute("DELETE FROM global_stats", [])
         .map_err(|e| e.to_string())?;
     conn.execute("DELETE FROM song_stats", [])
@@ -394,7 +394,7 @@ pub fn clear_aggregate_statistics(conn: &rusqlite::Connection) -> Result<(), Str
 pub fn merge_global_stats(
     conn: &rusqlite::Connection,
     global: &PortableGlobalStats,
-) -> Result<(), String> {
+) -> Result<(), CoreError> {
     conn.execute(
         "INSERT INTO global_stats (id, total_play_count, total_play_time_ms, first_played_at, last_played_at)
          VALUES (1, ?1, ?2, ?3, ?4)
@@ -428,7 +428,7 @@ pub fn upsert_song_stats(
     conn: &rusqlite::Connection,
     identity: &PortableSongIdentity,
     stats: &PortableSongStats,
-) -> Result<(), String> {
+) -> Result<(), CoreError> {
     let strict_key = strict_identity_key(identity);
     conn.execute(
         "INSERT INTO song_stats (
@@ -479,7 +479,7 @@ pub fn upsert_song_stats(
 pub fn upsert_daily_stats(
     conn: &rusqlite::Connection,
     daily: &PortableDailyStats,
-) -> Result<(), String> {
+) -> Result<(), CoreError> {
     conn.execute(
         "INSERT INTO daily_stats (date, play_count, play_time_ms, unique_songs, unique_artists)
          VALUES (?1, ?2, ?3, ?4, ?5)
@@ -503,7 +503,7 @@ pub fn upsert_daily_stats(
 pub fn upsert_hourly_stats(
     conn: &rusqlite::Connection,
     hourly: &PortableHourlyStats,
-) -> Result<(), String> {
+) -> Result<(), CoreError> {
     conn.execute(
         "INSERT INTO hourly_stats (hour, play_count, play_time_ms)
          VALUES (?1, ?2, ?3)
@@ -516,7 +516,7 @@ pub fn upsert_hourly_stats(
     Ok(())
 }
 
-pub fn prune_recent_plays(conn: &rusqlite::Connection) -> Result<(), String> {
+pub fn prune_recent_plays(conn: &rusqlite::Connection) -> Result<(), CoreError> {
     conn.execute(
         "DELETE FROM recent_plays
          WHERE id NOT IN (
@@ -531,7 +531,7 @@ pub fn prune_recent_plays(conn: &rusqlite::Connection) -> Result<(), String> {
 pub fn insert_recent_play(
     conn: &rusqlite::Connection,
     entry: &PortableRecentPlay,
-) -> Result<bool, String> {
+) -> Result<bool, CoreError> {
     let affected = conn
         .execute(
             "INSERT OR IGNORE INTO recent_plays (
@@ -558,7 +558,7 @@ pub fn record_unique_daily_entries(
     conn: &rusqlite::Connection,
     date: &str,
     identity: &PortableSongIdentity,
-) -> Result<(bool, bool), String> {
+) -> Result<(bool, bool), CoreError> {
     let song_added = conn
         .execute(
             "INSERT OR IGNORE INTO daily_unique_song_entries (date, song_identity_key) VALUES (?1, ?2)",
@@ -590,7 +590,7 @@ pub fn record_aggregate_play(
     is_full_play: bool,
     is_skip: bool,
     count_as_play: bool,
-) -> Result<(), String> {
+) -> Result<(), CoreError> {
     let play_count = if count_as_play { 1 } else { 0 };
     let played_at_iso = unix_seconds_to_iso(played_at)?;
     merge_global_stats(

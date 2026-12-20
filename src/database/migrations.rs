@@ -1,9 +1,21 @@
+use crate::error::CoreError;
 use rusqlite::Connection;
 use std::fs;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
-fn get_table_columns(conn: &Connection, table_name: &str) -> Result<Vec<String>, String> {
+/// 迁移/建表软失败时打印日志而不是静默 `.ok()` 吞掉错误，避免后续查询才以
+/// "no such column"/"no such table" 失败、现场无法定位根因。
+fn soft_exec(conn: &Connection, sql: &str) {
+    if let Err(e) = conn.execute(sql, []) {
+        log::warn!(
+            "[db-migrate] SQL 执行失败: {e} | {}",
+            sql.lines().next().unwrap_or("")
+        );
+    }
+}
+
+fn get_table_columns(conn: &Connection, table_name: &str) -> Result<Vec<String>, CoreError> {
     let query = format!("PRAGMA table_info({table_name})");
     let result = conn
         .prepare(&query)
@@ -15,180 +27,155 @@ fn get_table_columns(conn: &Connection, table_name: &str) -> Result<Vec<String>,
     Ok(result)
 }
 
-fn migrate_library_folders(conn: &Connection) -> Result<(), String> {
+fn migrate_library_folders(conn: &Connection) -> Result<(), CoreError> {
     let lib_columns = get_table_columns(conn, "library_folders")?;
 
     if !lib_columns.iter().any(|column| column == "path") {
-        conn.execute("DROP TABLE IF EXISTS library_folders", [])
-            .ok();
-        conn.execute(
+        soft_exec(conn, "DROP TABLE IF EXISTS library_folders");
+        soft_exec(
+            conn,
             "CREATE TABLE library_folders (
                 path TEXT PRIMARY KEY, 
                 added_at INTEGER 
             )",
-            [],
-        )
-        .ok();
+        );
     }
 
     Ok(())
 }
 
-fn migrate_song_columns(conn: &Connection) -> Result<(), String> {
+fn migrate_song_columns(conn: &Connection) -> Result<(), CoreError> {
     let columns = get_table_columns(conn, "songs")?;
 
     if !columns.iter().any(|column| column == "bitrate") {
-        conn.execute("ALTER TABLE songs ADD COLUMN bitrate INTEGER", [])
-            .ok();
+        soft_exec(conn, "ALTER TABLE songs ADD COLUMN bitrate INTEGER");
     }
     if !columns.iter().any(|column| column == "cover_thumb_path") {
-        conn.execute("ALTER TABLE songs ADD COLUMN cover_thumb_path TEXT", [])
-            .ok();
+        soft_exec(conn, "ALTER TABLE songs ADD COLUMN cover_thumb_path TEXT");
     }
     if !columns.iter().any(|column| column == "artist_names") {
-        conn.execute("ALTER TABLE songs ADD COLUMN artist_names TEXT", [])
-            .ok();
+        soft_exec(conn, "ALTER TABLE songs ADD COLUMN artist_names TEXT");
     }
     if !columns
         .iter()
         .any(|column| column == "effective_artist_names")
     {
-        conn.execute(
+        soft_exec(
+            conn,
             "ALTER TABLE songs ADD COLUMN effective_artist_names TEXT",
-            [],
-        )
-        .ok();
+        );
     }
     if !columns.iter().any(|column| column == "album_artist") {
-        conn.execute("ALTER TABLE songs ADD COLUMN album_artist TEXT", [])
-            .ok();
+        soft_exec(conn, "ALTER TABLE songs ADD COLUMN album_artist TEXT");
     }
     if !columns.iter().any(|column| column == "album_key") {
-        conn.execute("ALTER TABLE songs ADD COLUMN album_key TEXT", [])
-            .ok();
+        soft_exec(conn, "ALTER TABLE songs ADD COLUMN album_key TEXT");
     }
     if !columns
         .iter()
         .any(|column| column == "is_various_artists_album")
     {
-        conn.execute(
+        soft_exec(
+            conn,
             "ALTER TABLE songs ADD COLUMN is_various_artists_album INTEGER DEFAULT 0",
-            [],
-        )
-        .ok();
+        );
     }
     if !columns
         .iter()
         .any(|column| column == "collapse_artist_credits")
     {
-        conn.execute(
+        soft_exec(
+            conn,
             "ALTER TABLE songs ADD COLUMN collapse_artist_credits INTEGER DEFAULT 0",
-            [],
-        )
-        .ok();
+        );
     }
     if !columns.iter().any(|column| column == "sample_rate") {
-        conn.execute("ALTER TABLE songs ADD COLUMN sample_rate INTEGER", [])
-            .ok();
+        soft_exec(conn, "ALTER TABLE songs ADD COLUMN sample_rate INTEGER");
     }
     if !columns.iter().any(|column| column == "bit_depth") {
-        conn.execute("ALTER TABLE songs ADD COLUMN bit_depth INTEGER", [])
-            .ok();
+        soft_exec(conn, "ALTER TABLE songs ADD COLUMN bit_depth INTEGER");
     }
     if !columns.iter().any(|column| column == "format") {
-        conn.execute("ALTER TABLE songs ADD COLUMN format TEXT", [])
-            .ok();
+        soft_exec(conn, "ALTER TABLE songs ADD COLUMN format TEXT");
     }
     if !columns.iter().any(|column| column == "container") {
-        conn.execute("ALTER TABLE songs ADD COLUMN container TEXT", [])
-            .ok();
+        soft_exec(conn, "ALTER TABLE songs ADD COLUMN container TEXT");
     }
     if !columns.iter().any(|column| column == "codec") {
-        conn.execute("ALTER TABLE songs ADD COLUMN codec TEXT", [])
-            .ok();
+        soft_exec(conn, "ALTER TABLE songs ADD COLUMN codec TEXT");
     }
     if !columns.iter().any(|column| column == "file_size") {
-        conn.execute("ALTER TABLE songs ADD COLUMN file_size INTEGER", [])
-            .ok();
+        soft_exec(conn, "ALTER TABLE songs ADD COLUMN file_size INTEGER");
     }
     if !columns.iter().any(|column| column == "track_number") {
-        conn.execute("ALTER TABLE songs ADD COLUMN track_number TEXT", [])
-            .ok();
+        soft_exec(conn, "ALTER TABLE songs ADD COLUMN track_number TEXT");
     }
     if !columns.iter().any(|column| column == "disc_number") {
-        conn.execute("ALTER TABLE songs ADD COLUMN disc_number TEXT", [])
-            .ok();
+        soft_exec(conn, "ALTER TABLE songs ADD COLUMN disc_number TEXT");
     }
     if !columns.iter().any(|column| column == "added_at") {
-        conn.execute("ALTER TABLE songs ADD COLUMN added_at INTEGER", [])
-            .ok();
+        soft_exec(conn, "ALTER TABLE songs ADD COLUMN added_at INTEGER");
     }
     if !columns.iter().any(|column| column == "file_modified_at") {
-        conn.execute("ALTER TABLE songs ADD COLUMN file_modified_at INTEGER", [])
-            .ok();
+        soft_exec(
+            conn,
+            "ALTER TABLE songs ADD COLUMN file_modified_at INTEGER",
+        );
     }
     if !columns.iter().any(|column| column == "source_type") {
-        conn.execute(
+        soft_exec(
+            conn,
             "ALTER TABLE songs ADD COLUMN source_type TEXT NOT NULL DEFAULT 'local'",
-            [],
-        )
-        .ok();
+        );
     }
     if !columns.iter().any(|column| column == "remote_source_id") {
-        conn.execute("ALTER TABLE songs ADD COLUMN remote_source_id TEXT", [])
-            .ok();
+        soft_exec(conn, "ALTER TABLE songs ADD COLUMN remote_source_id TEXT");
     }
     if !columns.iter().any(|column| column == "remote_uri") {
-        conn.execute("ALTER TABLE songs ADD COLUMN remote_uri TEXT", [])
-            .ok();
+        soft_exec(conn, "ALTER TABLE songs ADD COLUMN remote_uri TEXT");
     }
     if !columns.iter().any(|column| column == "remote_etag") {
-        conn.execute("ALTER TABLE songs ADD COLUMN remote_etag TEXT", [])
-            .ok();
+        soft_exec(conn, "ALTER TABLE songs ADD COLUMN remote_etag TEXT");
     }
     if !columns.iter().any(|column| column == "cache_path") {
-        conn.execute("ALTER TABLE songs ADD COLUMN cache_path TEXT", [])
-            .ok();
+        soft_exec(conn, "ALTER TABLE songs ADD COLUMN cache_path TEXT");
     }
     if !columns.iter().any(|column| column == "cue_source_path") {
-        conn.execute("ALTER TABLE songs ADD COLUMN cue_source_path TEXT", [])
-            .ok();
+        soft_exec(conn, "ALTER TABLE songs ADD COLUMN cue_source_path TEXT");
     }
     if !columns.iter().any(|column| column == "cue_start_offset") {
-        conn.execute("ALTER TABLE songs ADD COLUMN cue_start_offset INTEGER", [])
-            .ok();
+        soft_exec(
+            conn,
+            "ALTER TABLE songs ADD COLUMN cue_start_offset INTEGER",
+        );
     }
     if !columns.iter().any(|column| column == "cue_end_offset") {
-        conn.execute("ALTER TABLE songs ADD COLUMN cue_end_offset INTEGER", [])
-            .ok();
+        soft_exec(conn, "ALTER TABLE songs ADD COLUMN cue_end_offset INTEGER");
     }
     if !columns.iter().any(|column| column == "comment") {
-        conn.execute("ALTER TABLE songs ADD COLUMN comment TEXT", [])
-            .ok();
+        soft_exec(conn, "ALTER TABLE songs ADD COLUMN comment TEXT");
     }
     // 扫描过滤（时长/体积门槛）不再物理删除，改为标记 excluded，曲库读取时忽略。
     if !columns.iter().any(|column| column == "scan_excluded") {
-        conn.execute(
+        soft_exec(
+            conn,
             "ALTER TABLE songs ADD COLUMN scan_excluded INTEGER NOT NULL DEFAULT 0",
-            [],
-        )
-        .ok();
+        );
     }
     // 用户手动「从曲库移除」：与 scan_excluded 分开存放，扫描不会按门槛重算它，
     // 也不会被重扫覆盖（apply_insert_batch 的 ON CONFLICT 不写该列），
     // 保证隐藏状态持久、可在「已隐藏的歌曲」里恢复。
     if !columns.iter().any(|column| column == "excluded_by_user") {
-        conn.execute(
+        soft_exec(
+            conn,
             "ALTER TABLE songs ADD COLUMN excluded_by_user INTEGER NOT NULL DEFAULT 0",
-            [],
-        )
-        .ok();
+        );
     }
 
     Ok(())
 }
 
-fn migrate_remote_library_tables(conn: &Connection) -> Result<(), String> {
+fn migrate_remote_library_tables(conn: &Connection) -> Result<(), CoreError> {
     conn.execute(
         "CREATE TABLE IF NOT EXISTS remote_sources (
             id TEXT PRIMARY KEY, 
@@ -226,16 +213,14 @@ fn migrate_remote_library_tables(conn: &Connection) -> Result<(), String> {
     )
     .map_err(|e| e.to_string())?;
 
-    conn.execute(
+    soft_exec(
+        conn,
         "CREATE INDEX IF NOT EXISTS idx_songs_remote_source_id ON songs(remote_source_id)",
-        [],
-    )
-    .ok();
-    conn.execute(
+    );
+    soft_exec(
+        conn,
         "CREATE INDEX IF NOT EXISTS idx_remote_files_source_id ON remote_files(source_id)",
-        [],
-    )
-    .ok();
+    );
 
     Ok(())
 }
@@ -256,7 +241,7 @@ fn timestamp_from_path(path: &str) -> Option<i64> {
     created.or(modified)
 }
 
-fn normalize_song_added_at(conn: &Connection) -> Result<(), String> {
+fn normalize_song_added_at(conn: &Connection) -> Result<(), CoreError> {
     let mut select_stmt = conn
         .prepare(
             "SELECT path FROM songs WHERE added_at IS NULL OR TRIM(CAST(added_at AS TEXT)) = ''",
@@ -289,7 +274,7 @@ fn normalize_song_added_at(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-fn migrate_play_history(conn: &Connection) -> Result<(), String> {
+fn migrate_play_history(conn: &Connection) -> Result<(), CoreError> {
     let columns = get_table_columns(conn, "play_history")?;
 
     if !columns.iter().any(|column| column == "played_seconds") {
@@ -314,15 +299,14 @@ fn migrate_play_history(conn: &Connection) -> Result<(), String> {
 }
 
 fn merge_legacy_sidebar_roots(conn: &Connection) {
-    conn.execute(
+    soft_exec(
+        conn,
         "INSERT OR IGNORE INTO library_folders (path, added_at)
          SELECT path, added_at FROM sidebar_folders",
-        [],
-    )
-    .ok();
+    );
 }
 
-fn migrate_song_loudness(conn: &Connection) -> Result<(), String> {
+fn migrate_song_loudness(conn: &Connection) -> Result<(), CoreError> {
     conn.execute(
         "CREATE TABLE IF NOT EXISTS song_loudness ( 
             song_id INTEGER PRIMARY KEY, 
@@ -354,16 +338,15 @@ fn migrate_song_loudness(conn: &Connection) -> Result<(), String> {
     )
     .map_err(|e| e.to_string())?;
 
-    conn.execute(
+    soft_exec(
+        conn,
         "CREATE INDEX IF NOT EXISTS idx_song_loudness_song_id ON song_loudness(song_id)",
-        [],
-    )
-    .ok();
+    );
 
     Ok(())
 }
 
-fn migrate_artists_columns(conn: &Connection) -> Result<(), String> {
+fn migrate_artists_columns(conn: &Connection) -> Result<(), CoreError> {
     let columns = get_table_columns(conn, "artists")?;
 
     if !columns.iter().any(|column| column == "avatar_path") {
@@ -374,7 +357,7 @@ fn migrate_artists_columns(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-fn migrate_playback_session(conn: &Connection) -> Result<(), String> {
+fn migrate_playback_session(conn: &Connection) -> Result<(), CoreError> {
     conn.execute(
         "CREATE TABLE IF NOT EXISTS playback_session (
             id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -388,7 +371,7 @@ fn migrate_playback_session(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-pub fn run_migrations(conn: &Connection) -> Result<(), String> {
+pub fn run_migrations(conn: &Connection) -> Result<(), CoreError> {
     migrate_library_folders(conn)?;
     merge_legacy_sidebar_roots(conn);
     migrate_song_columns(conn)?;
@@ -401,12 +384,12 @@ pub fn run_migrations(conn: &Connection) -> Result<(), String> {
     migrate_song_backgrounds(conn)?;
     // GBK 标签乱码修复为容错调用：修复失败不阻断启动，下次启动重试
     if let Err(e) = crate::music::library::repair_gbk_tag_mojibake(conn) {
-        eprintln!("[migrations] repair_gbk_tag_mojibake failed: {}", e);
+        log::warn!("[migrations] repair_gbk_tag_mojibake failed: {}", e);
     }
     Ok(())
 }
 
-fn migrate_song_backgrounds(conn: &Connection) -> Result<(), String> {
+fn migrate_song_backgrounds(conn: &Connection) -> Result<(), CoreError> {
     conn.execute(
         "CREATE TABLE IF NOT EXISTS song_backgrounds (
             song_path TEXT PRIMARY KEY,
@@ -419,148 +402,5 @@ fn migrate_song_backgrounds(conn: &Connection) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use rusqlite::Connection;
-
-    #[test]
-    fn test_fresh_database_migration() {
-        let conn = Connection::open_in_memory().unwrap();
-        // 初始化基线 Schema (包含所有表)
-        crate::database::schema::ensure_base_schema(&conn).unwrap();
-
-        // 运行迁移逻辑
-        run_migrations(&conn).unwrap();
-
-        // 验证 avatar_path 字段存在
-        let columns = get_table_columns(&conn, "artists").unwrap();
-        assert!(columns.iter().any(|c| c == "avatar_path"));
-    }
-
-    #[test]
-    fn test_repair_gbk_tag_mojibake_heals_library_and_session() {
-        let conn = Connection::open_in_memory().unwrap();
-        conn
-			.execute_batch(
-				"CREATE TABLE songs (id INTEGER PRIMARY KEY, title TEXT, artist TEXT, album TEXT, album_artist TEXT, album_key TEXT, artist_names TEXT, effective_artist_names TEXT);
-				 CREATE TABLE artists (id INTEGER PRIMARY KEY, name TEXT);
-				 CREATE TABLE playback_session (id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT NOT NULL, updated_at INTEGER NOT NULL);",
-			)
-			.unwrap();
-
-        // 「黑怕不怕黑」「爱琴海」的 GBK 字节被按 Latin-1 误读后的乱码（反馈日志原文）
-        conn
-			.execute(
-				"INSERT INTO songs (id, title, artist, album, album_artist, album_key, artist_names, effective_artist_names)
-				 VALUES (1, 'ºÚÅÂ²»ÅÂºÚ', 'ºÚÅÂ²»ÅÂºÚ', '°®ÇÙº£', 'ºÚÅÂ²»ÅÂºÚ', '°®ÇÙº£', '[\"ºÚÅÂ²»ÅÂºÚ\"]', '[\"ºÚÅÂ²»ÅÂºÚ\"]')",
-				[],
-			)
-			.unwrap();
-        // 真 Latin-1 与正常数据不应被改动
-        conn
-			.execute(
-				"INSERT INTO songs (id, title, artist, album, album_artist, album_key, artist_names, effective_artist_names)
-				 VALUES (2, 'Café', 'Beyoncé', 'Normal', 'Beyoncé', 'Normal', '[\"Beyoncé\"]', '[\"Beyoncé\"]')",
-				[],
-			)
-			.unwrap();
-        conn.execute(
-            "INSERT INTO artists (id, name) VALUES (1, 'ºÚÅÂ²»ÅÂºÚ')",
-            [],
-        )
-        .unwrap();
-        conn
-			.execute(
-				"INSERT INTO playback_session (id, data, updated_at) VALUES (1, '{\"queueSongMeta\":{\"/a.mp3\":{\"title\":\"ºÚÅÂ²»ÅÂºÚ\",\"artist\":\"ºÚÅÂ²»ÅÂºÚ\",\"album\":\"°®ÇÙº£\"}}}', 1)",
-				[],
-			)
-			.unwrap();
-
-        crate::music::library::repair_gbk_tag_mojibake(&conn).unwrap();
-
-        let (title, artist, album, names): (String, String, String, String) = conn
-            .query_row(
-                "SELECT title, artist, album, artist_names FROM songs WHERE id = 1",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .unwrap();
-        assert_eq!(title, "黑怕不怕黑");
-        assert_eq!(artist, "黑怕不怕黑");
-        assert_eq!(album, "爱琴海");
-        assert_eq!(names, "[\"黑怕不怕黑\"]");
-
-        let untouched: (String, String) = conn
-            .query_row("SELECT title, artist FROM songs WHERE id = 2", [], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
-            .unwrap();
-        assert_eq!(untouched.0, "Café");
-        assert_eq!(untouched.1, "Beyoncé");
-
-        let artist_name: String = conn
-            .query_row("SELECT name FROM artists WHERE id = 1", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(artist_name, "黑怕不怕黑");
-
-        let session: String = conn
-            .query_row("SELECT data FROM playback_session WHERE id = 1", [], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        assert!(session.contains("黑怕不怕黑"));
-        assert!(!session.contains("ºÚÅÂ²»ÅÂºÚ"));
-
-        // 幂等：重复执行不再变化
-        crate::music::library::repair_gbk_tag_mojibake(&conn).unwrap();
-        let title_again: String = conn
-            .query_row("SELECT title FROM songs WHERE id = 1", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(title_again, "黑怕不怕黑");
-    }
-
-    #[test]
-    fn test_upgrade_database_migration_retains_data() {
-        let conn = Connection::open_in_memory().unwrap();
-        // 初始化基线 Schema
-        crate::database::schema::ensure_base_schema(&conn).unwrap();
-
-        // 模拟旧版本库：重建 artists 表并去掉 avatar_path 列
-        conn.execute("DROP TABLE artists", []).unwrap();
-        conn.execute(
-            "CREATE TABLE artists (
-                id INTEGER PRIMARY KEY, 
-                name TEXT NOT NULL COLLATE NOCASE UNIQUE 
-            )",
-            [],
-        )
-        .unwrap();
-
-        // 插入测试数据，确保迁移时老数据不丢失
-        conn.execute("INSERT INTO artists (name) VALUES ('测试歌手')", [])
-            .unwrap();
-
-        // 运行迁移逻辑
-        run_migrations(&conn).unwrap();
-
-        // 验证新列已成功添加
-        let columns = get_table_columns(&conn, "artists").unwrap();
-        assert!(columns.iter().any(|c| c == "avatar_path"));
-
-        // 验证旧数据依然完好
-        let artist_name: String = conn
-            .query_row("SELECT name FROM artists WHERE id = 1", [], |row| {
-                row.get(0)
-            })
-            .unwrap();
-        assert_eq!(artist_name, "测试歌手");
-
-        // 验证新列初始值为 NULL
-        let avatar_path: Option<String> = conn
-            .query_row("SELECT avatar_path FROM artists WHERE id = 1", [], |row| {
-                row.get(0)
-            })
-            .unwrap();
-        assert!(avatar_path.is_none());
-    }
-}
+#[path = "migrations_tests.rs"]
+mod tests;

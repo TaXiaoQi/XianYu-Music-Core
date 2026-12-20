@@ -1,6 +1,7 @@
 //! 酷狗（kg）榜单：v3 rank/list 列表 + rank/song 详情。
 
 use super::*;
+use crate::error::CoreError;
 
 use crate::music::lx_search::{build_kugou_cover_url, size_formate};
 
@@ -42,7 +43,7 @@ fn kg_declared_types(s: &serde_json::Value) -> (Vec<LxTypeTuple>, HashMap<String
     (types, lx_types)
 }
 
-pub async fn kg_boards() -> Result<Vec<LxToplistBoard>, String> {
+pub async fn kg_boards() -> Result<Vec<LxToplistBoard>, CoreError> {
     let url = "http://mobilecdn.kugou.com/api/v3/rank/list?version=9108&plat=0&showtype=2&parentid=0&apiver=6";
     let data = tokio::time::timeout(Duration::from_secs(6), http_get_json(url, &[]))
         .await
@@ -82,7 +83,7 @@ pub async fn kg_board_songs(
     board_id: &str,
     page: u32,
     limit: u32,
-) -> Result<Vec<LxSearchItem>, String> {
+) -> Result<Vec<LxSearchItem>, CoreError> {
     let url = format!(
         "http://mobilecdn.kugou.com/api/v3/rank/song?version=9108&rankid={}&page={}&pagesize={}",
         board_id, page, limit

@@ -1,6 +1,18 @@
+use crate::error::CoreError;
 use rusqlite::Connection;
 
-pub fn configure_connection(conn: &Connection) -> Result<(), String> {
+/// 迁移/建表软失败时打印日志而不是静默 `.ok()` 吞掉错误，避免后续查询才以
+/// "no such column"/"no such table" 失败、现场无法定位根因。
+fn soft_exec(conn: &Connection, sql: &str) {
+    if let Err(e) = conn.execute(sql, []) {
+        log::warn!(
+            "[db-migrate] SQL 执行失败: {e} | {}",
+            sql.lines().next().unwrap_or("")
+        );
+    }
+}
+
+pub fn configure_connection(conn: &Connection) -> Result<(), CoreError> {
     conn.pragma_update(None, "foreign_keys", "ON")
         .map_err(|e| e.to_string())?;
     // 多连接并发写（统计/会话/下载历史）时等待写锁而非立即报 busy，
@@ -16,7 +28,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-pub fn ensure_base_schema(conn: &Connection) -> Result<(), String> {
+pub fn ensure_base_schema(conn: &Connection) -> Result<(), CoreError> {
     conn.execute(
         "CREATE TABLE IF NOT EXISTS songs (
             id INTEGER PRIMARY KEY, 
@@ -129,11 +141,10 @@ pub fn ensure_base_schema(conn: &Connection) -> Result<(), String> {
     )
     .map_err(|e| e.to_string())?;
 
-    conn.execute(
+    soft_exec(
+        conn,
         "CREATE INDEX IF NOT EXISTS idx_song_artists_artist_id ON song_artists(artist_id)",
-        [],
-    )
-    .ok();
+    );
 
     conn.execute(
         "CREATE TABLE IF NOT EXISTS library_folders (
@@ -153,7 +164,8 @@ pub fn ensure_base_schema(conn: &Connection) -> Result<(), String> {
     )
     .map_err(|e| e.to_string())?;
 
-    conn.execute(
+    soft_exec(
+        conn,
         "CREATE TABLE IF NOT EXISTS play_history (
             id INTEGER PRIMARY KEY, 
             song_path TEXT NOT NULL, 
@@ -162,9 +174,7 @@ pub fn ensure_base_schema(conn: &Connection) -> Result<(), String> {
             played_seconds INTEGER DEFAULT 0,
             song_id INTEGER
         )",
-        [],
-    )
-    .ok();
+    );
 
     conn.execute(
         "CREATE TABLE IF NOT EXISTS statistics_meta (
@@ -275,56 +285,46 @@ pub fn ensure_base_schema(conn: &Connection) -> Result<(), String> {
     )
     .map_err(|e| e.to_string())?;
 
-    conn.execute(
+    soft_exec(
+        conn,
         "CREATE INDEX IF NOT EXISTS idx_songs_added_at ON songs(added_at)",
-        [],
-    )
-    .ok();
-    conn.execute(
+    );
+    soft_exec(
+        conn,
         "CREATE INDEX IF NOT EXISTS idx_songs_album_key ON songs(album_key)",
-        [],
-    )
-    .ok();
-    conn.execute(
+    );
+    soft_exec(
+        conn,
         "CREATE INDEX IF NOT EXISTS idx_songs_album_artist ON songs(album_artist)",
-        [],
-    )
-    .ok();
-    conn.execute(
+    );
+    soft_exec(
+        conn,
         "CREATE INDEX IF NOT EXISTS idx_play_history_played_at ON play_history(played_at)",
-        [],
-    )
-    .ok();
-    conn.execute(
+    );
+    soft_exec(
+        conn,
         "CREATE INDEX IF NOT EXISTS idx_song_stats_play_count ON song_stats(play_count DESC)",
-        [],
-    )
-    .ok();
-    conn.execute(
+    );
+    soft_exec(
+        conn,
         "CREATE INDEX IF NOT EXISTS idx_song_stats_play_time_ms ON song_stats(play_time_ms DESC)",
-        [],
-    )
-    .ok();
-    conn.execute(
+    );
+    soft_exec(
+        conn,
         "CREATE INDEX IF NOT EXISTS idx_recent_plays_played_at ON recent_plays(played_at DESC)",
-        [],
-    )
-    .ok();
-    conn.execute(
+    );
+    soft_exec(
+        conn,
         "CREATE INDEX IF NOT EXISTS idx_songs_remote_source_id ON songs(remote_source_id)",
-        [],
-    )
-    .ok();
-    conn.execute(
+    );
+    soft_exec(
+        conn,
         "CREATE INDEX IF NOT EXISTS idx_songs_cue_source_path ON songs(cue_source_path)",
-        [],
-    )
-    .ok();
-    conn.execute(
+    );
+    soft_exec(
+        conn,
         "CREATE INDEX IF NOT EXISTS idx_remote_files_source_id ON remote_files(source_id)",
-        [],
-    )
-    .ok();
+    );
 
     conn.execute(
         "CREATE TABLE IF NOT EXISTS song_loudness ( 
@@ -357,11 +357,10 @@ pub fn ensure_base_schema(conn: &Connection) -> Result<(), String> {
     )
     .map_err(|e| e.to_string())?;
 
-    conn.execute(
+    soft_exec(
+        conn,
         "CREATE INDEX IF NOT EXISTS idx_song_loudness_song_id ON song_loudness(song_id)",
-        [],
-    )
-    .ok();
+    );
 
     // 播放会话状态表（单行，id=1）
     // Rust 负责播放会话的持久化与多窗口共享，将队列/当前歌曲/进度/模式等状态持久化到 SQLite

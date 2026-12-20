@@ -29,7 +29,9 @@ use xianyu_core::music::local_first::{
 const REGENERATE_ENV: &str = "UPDATE_FIXTURES";
 
 fn fixtures_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures")
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
 }
 
 fn write_if_requested(path: &Path, value: &Value) {
@@ -80,7 +82,7 @@ fn build_creds_ledger_fixture() -> Value {
         .iter()
         .map(|c| {
             let res = validate_ledger_entry(c);
-            let err = res.as_ref().err().cloned();
+            let err = res.as_ref().err().map(|e| e.message.clone());
             let normalized = res.ok().map(|e| entry_to_json(&e));
             json!({
                 "input": c,
@@ -92,19 +94,25 @@ fn build_creds_ledger_fixture() -> Value {
         .collect();
 
     // 遗留兜底账号 ID 判定向量
-    let legacy_vectors: Vec<Value> = ["0123456789ab", "0123456789AB", "u_1234567890", "0123456789abc", ""]
-        .iter()
-        .map(|id| json!({ "account_id": id, "expected": is_legacy_account_id(id) }))
-        .collect();
+    let legacy_vectors: Vec<Value> = [
+        "0123456789ab",
+        "0123456789AB",
+        "u_1234567890",
+        "0123456789abc",
+        "",
+    ]
+    .iter()
+    .map(|id| json!({ "account_id": id, "expected": is_legacy_account_id(id) }))
+    .collect();
 
     // 载荷版本判定向量
     let payload_cases = vec![
         json!({ "__ts__": t, "quark": [] }),
-        json!({ "__ts__": 0, "quark": [] }),     // 非正 → 旧格式
-        json!({ "__ts__": -5, "quark": [] }),    // 负数 → 旧格式
-        json!({ "__ts__": "x", "quark": [] }),   // 非数 → 旧格式
-        json!({ "quark": [] }),                  // 缺失 → 旧格式
-        json!([]),                               // 非对象 → 不应用
+        json!({ "__ts__": 0, "quark": [] }),   // 非正 → 旧格式
+        json!({ "__ts__": -5, "quark": [] }),  // 负数 → 旧格式
+        json!({ "__ts__": "x", "quark": [] }), // 非数 → 旧格式
+        json!({ "quark": [] }),                // 缺失 → 旧格式
+        json!([]),                             // 非对象 → 不应用
     ];
     let payload_vectors: Vec<Value> = payload_cases
         .iter()
@@ -125,9 +133,30 @@ fn build_creds_ledger_fixture() -> Value {
     let debounce = CRED_UPLOAD_DEBOUNCE_SECS as i64;
     let meta_cases = vec![
         ("never_changed", SyncMeta::default(), t + 100_000),
-        ("aligned", SyncMeta { change_at: Some(t), synced_at: Some(t) }, t + 100_000),
-        ("dirty_in_window", SyncMeta { change_at: Some(t), synced_at: Some(t - 1000) }, t + debounce * 1000 - 1),
-        ("dirty_after_window", SyncMeta { change_at: Some(t), synced_at: Some(t - 1000) }, t + debounce * 1000),
+        (
+            "aligned",
+            SyncMeta {
+                change_at: Some(t),
+                synced_at: Some(t),
+            },
+            t + 100_000,
+        ),
+        (
+            "dirty_in_window",
+            SyncMeta {
+                change_at: Some(t),
+                synced_at: Some(t - 1000),
+            },
+            t + debounce * 1000 - 1,
+        ),
+        (
+            "dirty_after_window",
+            SyncMeta {
+                change_at: Some(t),
+                synced_at: Some(t - 1000),
+            },
+            t + debounce * 1000,
+        ),
     ];
     let needs_upload_vectors: Vec<Value> = meta_cases
         .iter()
@@ -165,7 +194,10 @@ fn build_creds_ledger_fixture() -> Value {
     .collect();
 
     // 时钟对齐向量（防同步风暴：changeAt 不推 now）
-    let m = SyncMeta { change_at: Some(7), synced_at: Some(3) };
+    let m = SyncMeta {
+        change_at: Some(7),
+        synced_at: Some(3),
+    };
     let clock_json = |s: &SyncMeta| json!({ "changeAt": s.change_at, "syncedAt": s.synced_at });
     let align_vectors = json!([
         { "op": "mark_synced", "meta": clock_json(&m),
@@ -177,7 +209,9 @@ fn build_creds_ledger_fixture() -> Value {
     ]);
 
     // 并集合并 + 昵称去重向量
-    let e = |id: &str, nick: &str, bound: i64| entry_json("baidu", id, nick, bound, json!({"cookie": "c"}));
+    let e = |id: &str, nick: &str, bound: i64| {
+        entry_json("baidu", id, nick, bound, json!({"cookie": "c"}))
+    };
     let merge_cases = vec![
         (
             "upsert_same_id_and_append",
@@ -284,21 +318,41 @@ fn build_local_first_fixture() -> Value {
 
     // 总闸决策向量
     let mk = |local: Value, key: &str, dl: Value, pref: &str| {
-        (
-            local,
-            key.to_string(),
-            dl,
-            pref.to_string(),
-        )
+        (local, key.to_string(), dl, pref.to_string())
     };
     let gate_cases: Vec<(Value, String, Value, String)> = vec![
-        mk(json!("D:/dl/song.mp3"), "lx://kw/1", json!("lx://kw/1"), "auto"),
+        mk(
+            json!("D:/dl/song.mp3"),
+            "lx://kw/1",
+            json!("lx://kw/1"),
+            "auto",
+        ),
         mk(json!(Value::Null), "lx://kw/1", json!(Value::Null), "auto"),
-        mk(json!("D:/dl/other.mp3"), "lx://kw/1", json!("lx://wy/2"), "auto"),
+        mk(
+            json!("D:/dl/other.mp3"),
+            "lx://kw/1",
+            json!("lx://wy/2"),
+            "auto",
+        ),
         mk(json!(""), "lx://kw/1", json!("lx://kw/1"), "auto"),
-        mk(json!("D:/dl/song.mp3"), "lx://kw/1", json!("lx://kw/1"), "off"),
-        mk(json!("D:/dl/song.mp3"), "cloud://b/u/f", json!("cloud://b/u/f"), "offline_only"),
-        mk(json!(Value::Null), "cloud://b/u/f", json!(Value::Null), "offline_only"),
+        mk(
+            json!("D:/dl/song.mp3"),
+            "lx://kw/1",
+            json!("lx://kw/1"),
+            "off",
+        ),
+        mk(
+            json!("D:/dl/song.mp3"),
+            "cloud://b/u/f",
+            json!("cloud://b/u/f"),
+            "offline_only",
+        ),
+        mk(
+            json!(Value::Null),
+            "cloud://b/u/f",
+            json!(Value::Null),
+            "offline_only",
+        ),
     ];
     let gate_vectors: Vec<Value> = gate_cases
         .iter()
@@ -318,11 +372,41 @@ fn build_local_first_fixture() -> Value {
 
     // 下载完成联运切源向量
     let switch_cases = vec![
-        ("lx://kw/1", "lx://kw/1", SongSourceKind::Online, "auto", true),
-        ("cloud://b/u/f", "cloud://b/u/f", SongSourceKind::Cloud, "auto", true),
-        ("music/a.mp3", "music/a.mp3", SongSourceKind::Local, "auto", false),
-        ("lx://kw/1", "lx://kw/2", SongSourceKind::Online, "auto", false),
-        ("lx://kw/1", "lx://kw/1", SongSourceKind::Online, "off", false),
+        (
+            "lx://kw/1",
+            "lx://kw/1",
+            SongSourceKind::Online,
+            "auto",
+            true,
+        ),
+        (
+            "cloud://b/u/f",
+            "cloud://b/u/f",
+            SongSourceKind::Cloud,
+            "auto",
+            true,
+        ),
+        (
+            "music/a.mp3",
+            "music/a.mp3",
+            SongSourceKind::Local,
+            "auto",
+            false,
+        ),
+        (
+            "lx://kw/1",
+            "lx://kw/2",
+            SongSourceKind::Online,
+            "auto",
+            false,
+        ),
+        (
+            "lx://kw/1",
+            "lx://kw/1",
+            SongSourceKind::Online,
+            "off",
+            false,
+        ),
     ];
     let switch_vectors: Vec<Value> = switch_cases
         .iter()
@@ -372,7 +456,11 @@ fn creds_ledger_fixture_matches_core() {
     let built = build_creds_ledger_fixture();
     let path = fixtures_dir().join("creds_ledger_vectors.json");
     write_if_requested(&path, &built);
-    assert_eq!(load_fixture(&path), built, "creds_ledger_vectors.json 与 Core 实现漂移");
+    assert_eq!(
+        load_fixture(&path),
+        built,
+        "creds_ledger_vectors.json 与 Core 实现漂移"
+    );
 }
 
 #[test]
@@ -380,7 +468,11 @@ fn local_first_fixture_matches_core() {
     let built = build_local_first_fixture();
     let path = fixtures_dir().join("local_first_vectors.json");
     write_if_requested(&path, &built);
-    assert_eq!(load_fixture(&path), built, "local_first_vectors.json 与 Core 实现漂移");
+    assert_eq!(
+        load_fixture(&path),
+        built,
+        "local_first_vectors.json 与 Core 实现漂移"
+    );
 }
 
 // 复算抽查：向量值与 Core 函数直接一致（防 fixture 生成器自身漂移）
@@ -411,7 +503,12 @@ fn creds_vectors_selfcheck() {
             parse(&v["local"]),
             parse(&v["incoming"]),
         );
-        assert_eq!(changed, v["changed"].as_bool().unwrap(), "case {}", v["case"]);
+        assert_eq!(
+            changed,
+            v["changed"].as_bool().unwrap(),
+            "case {}",
+            v["case"]
+        );
         let ids: Vec<String> = merged.iter().map(|e| e.account_id.clone()).collect();
         let want: Vec<String> = v["merged_ids"]
             .as_array()

@@ -1,6 +1,7 @@
 //! MG (咪咕) 歌词抓取，移植桌面端 lyric_fetcher/migu.rs。
 
 use super::*;
+use crate::error::CoreError;
 
 const MG_CLIENT_HEADERS: [(&str, &str); 3] = [
     ("Referer", "https://app.c.nf.migu.cn/"),
@@ -24,9 +25,7 @@ fn mg_extract_lyric_urls(
     (pick("lrcUrl"), pick("mrcUrl"), pick("trcUrl"))
 }
 
-pub async fn fetch_mg_lyric(
-    song_info: &LyricSongInfo,
-) -> Result<Option<LyricResult>, String> {
+pub async fn fetch_mg_lyric(song_info: &LyricSongInfo) -> Result<Option<LyricResult>, CoreError> {
     let copyright_id = match song_info.copyright_id.as_deref() {
         Some(id) if !id.is_empty() => id.to_string(),
         _ => return Ok(None),

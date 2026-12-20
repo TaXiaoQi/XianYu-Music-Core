@@ -1,3 +1,4 @@
+use crate::error::CoreError;
 // resolve_plan.rs - 音乐直链解析策略收口（三端单点）。
 //
 // 此前「插件候选排序 / kg 分档 hash 改写 / 缓存键 / 不支持档位错误解析
@@ -14,12 +15,16 @@ use serde_json::{json, Value};
 
 /// lx 档位键归一：mgg 是酷狗加密容器描述，hash 选择按 128k 对齐。
 pub fn lx_quality_key_for(quality: &str) -> String {
-    if quality == "mgg" { "128k".to_string() } else { quality.to_string() }
+    if quality == "mgg" {
+        "128k".to_string()
+    } else {
+        quality.to_string()
+    }
 }
 
 /// 解析缓存键的歌曲 id：kg 取对应档位 hash（无则 songmid）、mg 取
 /// copyrightId、其余取 songmid。三端口径单点。
-pub fn lx_cache_song_id(song_info_json: &str, quality: &str) -> Result<String, String> {
+pub fn lx_cache_song_id(song_info_json: &str, quality: &str) -> Result<String, CoreError> {
     let info: Value =
         serde_json::from_str(song_info_json).map_err(|e| format!("songInfo 解析失败: {e}"))?;
     let songmid = info.get("songmid").and_then(Value::as_str).unwrap_or("");
@@ -43,11 +48,22 @@ pub fn lx_cache_song_id(song_info_json: &str, quality: &str) -> Result<String, S
                     }
                 }
             }
-            if hash.is_empty() { songmid.to_string() } else { hash }
+            if hash.is_empty() {
+                songmid.to_string()
+            } else {
+                hash
+            }
         }
         "mg" => {
-            let cid = info.get("copyrightId").and_then(Value::as_str).unwrap_or("");
-            if cid.trim().is_empty() { songmid.to_string() } else { cid.to_string() }
+            let cid = info
+                .get("copyrightId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if cid.trim().is_empty() {
+                songmid.to_string()
+            } else {
+                cid.to_string()
+            }
         }
         _ => songmid.to_string(),
     };
@@ -65,7 +81,7 @@ fn kg_hash_field(info: &Value, field: &str) -> String {
 /// withKgQualityHash）：优先 _types 中该档位的 hash，否则按档位取顶层
 /// 字段（320k→320hash、flac→sqhash、扩展档→ResFileHash 回落）。选中档
 /// 同时写入 hash 与对应档位字段并清掉更高档字段，防止插件误选。
-pub fn kg_quality_hash_song_info(song_info_json: &str, quality: &str) -> Result<String, String> {
+pub fn kg_quality_hash_song_info(song_info_json: &str, quality: &str) -> Result<String, CoreError> {
     let info: Value =
         serde_json::from_str(song_info_json).map_err(|e| format!("songInfo 解析失败: {e}"))?;
     if info.get("source").and_then(Value::as_str) != Some("kg") {
@@ -87,7 +103,11 @@ pub fn kg_quality_hash_song_info(song_info_json: &str, quality: &str) -> Result<
             "320k" => kg_hash_field(&info, "320hash"),
             "flac" => {
                 let v = kg_hash_field(&info, "sqhash");
-                if v.is_empty() { kg_hash_field(&info, "SQFileHash") } else { v }
+                if v.is_empty() {
+                    kg_hash_field(&info, "SQFileHash")
+                } else {
+                    v
+                }
             }
             "flac24bit" | "hires" | "master" | "vinyl" | "dolby" | "dts" | "atmos"
             | "atmos_plus" | "atmos_pro" => {
@@ -131,7 +151,9 @@ pub fn kg_quality_hash_song_info(song_info_json: &str, quality: &str) -> Result<
             out["sqhash"] = json!(selected);
         }
     }
-    serde_json::to_string(&out).map_err(|e| e.to_string())
+    serde_json::to_string(&out)
+        .map_err(|e| e.to_string())
+        .map_err(CoreError::from)
 }
 
 /// 解析候选计划：输入启用插件列表 JSON（[{id,name,format,enabled,sources}]），
@@ -144,7 +166,7 @@ pub fn kg_quality_hash_song_info(song_info_json: &str, quality: &str) -> Result<
 ///   插件声明支持的平台，逐插件盲试只会收获「未开放平台」错误，不做注定
 ///   失败的网络空转（此前桌面端「无声明则全插件盲试」与移动端「直接放弃」
 ///   口径不一，本模块统一为后者）。
-pub fn plan_music_url_resolve(plugins_json: &str, source: &str) -> Result<String, String> {
+pub fn plan_music_url_resolve(plugins_json: &str, source: &str) -> Result<String, CoreError> {
     let plugins: Vec<Value> =
         serde_json::from_str(plugins_json).map_err(|e| format!("plugins 解析失败: {e}"))?;
     let mut matched: Vec<Value> = Vec::new();
@@ -166,15 +188,17 @@ pub fn plan_music_url_resolve(plugins_json: &str, source: &str) -> Result<String
             }));
         }
     }
-    serde_json::to_string(&matched).map_err(|e| e.to_string())
+    serde_json::to_string(&matched)
+        .map_err(|e| e.to_string())
+        .map_err(CoreError::from)
 }
 
 /// 从「不支持的音质: 192k」这类报错里解析出插件自报**支持的档位**。
 /// 对齐 Dart parseSupportedQualities：排除「不支持的音质」半句（Rust regex
 /// 无 lookbehind，改为扫描全部命中并回看前一字符），仅收录在梯子内的档位。
-pub fn parse_supported_qualities(message: &str, ladder_json: &str) -> Result<String, String> {
-    let ladder: Vec<String> = serde_json::from_str(ladder_json)
-        .map_err(|e| format!("ladder 解析失败: {e}"))?;
+pub fn parse_supported_qualities(message: &str, ladder_json: &str) -> Result<String, CoreError> {
+    let ladder: Vec<String> =
+        serde_json::from_str(ladder_json).map_err(|e| format!("ladder 解析失败: {e}"))?;
     let mut found: Vec<String> = Vec::new();
     let lower = message.to_lowercase();
     // 标记语义（小写化后与 (?i) 编译一致）：命中「不支持」的区间跳过
@@ -212,7 +236,9 @@ pub fn parse_supported_qualities(message: &str, ladder_json: &str) -> Result<Str
             }
         }
     }
-    serde_json::to_string(&found).map_err(|e| e.to_string())
+    serde_json::to_string(&found)
+        .map_err(|e| e.to_string())
+        .map_err(CoreError::from)
 }
 
 /// 按用户偏好从插件自报的可用档位里挑一个：优先不低于偏好（升档），
@@ -223,9 +249,9 @@ pub fn pick_supported_quality(
     fallback: &str,
     supported_json: &str,
     ladder_json: &str,
-) -> Result<String, String> {
-    let supported: Vec<String> = serde_json::from_str(supported_json)
-        .map_err(|e| format!("supported 解析失败: {e}"))?;
+) -> Result<String, CoreError> {
+    let supported: Vec<String> =
+        serde_json::from_str(supported_json).map_err(|e| format!("supported 解析失败: {e}"))?;
     let ladder: Vec<String> =
         serde_json::from_str(ladder_json).map_err(|e| format!("ladder 解析失败: {e}"))?;
     if supported.is_empty() {
@@ -285,18 +311,16 @@ mod tests {
         let info = json!({"source": "kg", "songmid": "M", "hash": "default",
             "320hash": "h320", "sqhash": "hsq", "ResFileHash": "hres"});
         // 320k：取 320hash，清更高档
-        let out: Value = serde_json::from_str(
-            &kg_quality_hash_song_info(&info.to_string(), "320k").unwrap(),
-        )
-        .unwrap();
+        let out: Value =
+            serde_json::from_str(&kg_quality_hash_song_info(&info.to_string(), "320k").unwrap())
+                .unwrap();
         assert_eq!(out["hash"], "h320");
         assert_eq!(out["320hash"], "h320");
         assert!(out["sqhash"].is_null());
         // flac：取 sqhash
-        let out: Value = serde_json::from_str(
-            &kg_quality_hash_song_info(&info.to_string(), "flac").unwrap(),
-        )
-        .unwrap();
+        let out: Value =
+            serde_json::from_str(&kg_quality_hash_song_info(&info.to_string(), "flac").unwrap())
+                .unwrap();
         assert_eq!(out["hash"], "hsq");
         assert_eq!(out["sqhash"], "hsq");
         // 128k：不改写
@@ -319,9 +343,12 @@ mod tests {
             {"id": "d", "name": "丁", "format": "musicfree", "enabled": true, "sources": ["kg"]},
         ])
         .to_string();
-        let out: Vec<Value> = serde_json::from_str(&plan_music_url_resolve(&plugins, "kg").unwrap())
-            .unwrap();
-        let ids: Vec<&str> = out.iter().map(|v| v["pluginId"].as_str().unwrap()).collect();
+        let out: Vec<Value> =
+            serde_json::from_str(&plan_music_url_resolve(&plugins, "kg").unwrap()).unwrap();
+        let ids: Vec<&str> = out
+            .iter()
+            .map(|v| v["pluginId"].as_str().unwrap())
+            .collect();
         assert_eq!(ids, vec!["a", "b"]);
         // 无声明：空计划（不做盲试）
         let out: Vec<Value> =
@@ -367,6 +394,9 @@ mod tests {
             pick_supported_quality("xxx", "lower", &supported, &ladder).unwrap(),
             "hires"
         );
-        assert_eq!(pick_supported_quality("320k", "lower", "[]", &ladder).unwrap(), "");
+        assert_eq!(
+            pick_supported_quality("320k", "lower", "[]", &ladder).unwrap(),
+            ""
+        );
     }
 }

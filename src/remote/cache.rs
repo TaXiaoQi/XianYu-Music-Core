@@ -1,5 +1,6 @@
 use super::repository::{get_song_cache_path, get_source_for_remote_uri, update_song_cache_path};
 use super::types::{RemoteCacheUsage, RemoteSourceCredentials};
+use crate::error::CoreError;
 use crate::remote::webdav;
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -84,7 +85,7 @@ fn cleanup_cache(root: &Path) {
     }
 }
 
-pub fn cache_usage(cache_root: &Path) -> Result<RemoteCacheUsage, String> {
+pub fn cache_usage(cache_root: &Path) -> Result<RemoteCacheUsage, CoreError> {
     let mut bytes = 0u64;
     let mut files = 0usize;
     for entry in fs::read_dir(cache_root).map_err(|error| error.to_string())? {
@@ -102,7 +103,7 @@ pub fn cache_usage(cache_root: &Path) -> Result<RemoteCacheUsage, String> {
     })
 }
 
-pub fn clear_cache(cache_root: &Path) -> Result<RemoteCacheUsage, String> {
+pub fn clear_cache(cache_root: &Path) -> Result<RemoteCacheUsage, CoreError> {
     for entry in fs::read_dir(cache_root).map_err(|error| error.to_string())? {
         let entry = entry.map_err(|error| error.to_string())?;
         if entry
@@ -123,7 +124,6 @@ pub fn choose_remote_playback_source(
     source: RemoteSourceCredentials,
     remote_path: String,
 ) -> RemotePlaybackSource {
-    // 实现
     if let Some(path) = cached_path.filter(|path| !path.trim().is_empty()) {
         if std::path::Path::new(&path).is_file() {
             return RemotePlaybackSource::Cached { path };
@@ -145,8 +145,7 @@ pub fn remote_playback_source(
     // remote_playback_source
     conn: &rusqlite::Connection,
     remote_uri: &str,
-) -> Result<RemotePlaybackSource, String> {
-    // 实现
+) -> Result<RemotePlaybackSource, CoreError> {
     let (source, remote_path, _etag, stored_remote_uri, cached_path) = {
         let (source, remote_path, etag, stored_remote_uri) =
             get_source_for_remote_uri(conn, remote_uri)?;
@@ -166,14 +165,12 @@ pub fn remote_playback_source(
 }
 
 pub async fn cache_remote_file(
-    // 实现
     cache_root: &Path,
     source: &RemoteSourceCredentials,
     remote_path: &str,
     remote_uri: &str,
     etag: Option<&str>,
-) -> Result<String, String> {
-    // 实现
+) -> Result<String, CoreError> {
     let cache_path = cache_root.join(cache_file_name(remote_uri, etag));
 
     if cache_path.is_file() {
@@ -201,7 +198,9 @@ pub async fn cache_remote_file(
         return Err(error);
     }
     if !temp_path.is_file() {
-        return Err("远程文件下载失败：未生成缓存文件".to_string());
+        return Err(CoreError::from(
+            "远程文件下载失败：未生成缓存文件".to_string(),
+        ));
     }
 
     fs::rename(&temp_path, &cache_path).map_err(|error| error.to_string())?;
@@ -212,12 +211,10 @@ pub async fn cache_remote_file(
 
 /// 确保远程文件已缓存，返回缓存路径并回写 `songs.cache_path`。
 pub async fn ensure_cached_path(
-    // 实现
     cache_root: &Path,
     db_conn: Arc<Mutex<rusqlite::Connection>>,
     remote_uri: &str,
-) -> Result<String, String> {
-    // 实现
+) -> Result<String, CoreError> {
     let (source, remote_path, etag, stored_remote_uri) = {
         let conn = db_conn.lock().map_err(|error| error.to_string())?;
         get_source_for_remote_uri(&conn, remote_uri)?

@@ -11,6 +11,7 @@
 //! `Range: bytes=<pos>-` 重新请求。服务端忽略 Range（200 全量）时回退为
 //! 顺序丢弃推进。
 
+use crate::error::CoreError;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -38,7 +39,7 @@ fn http_runtime() -> &'static tokio::runtime::Runtime {
 }
 
 fn io_err(e: impl std::fmt::Display) -> io::Error {
-    io::Error::new(io::ErrorKind::Other, e.to_string())
+    io::Error::other(e.to_string())
 }
 
 struct Inner {
@@ -72,17 +73,15 @@ struct RangeResponse {
 
 impl HttpSeekableReader {
     /// 打开 URL：发首个 `Range: bytes=0-` 请求探测总长并保留该响应作为初始流。
-    pub fn open(url: &str) -> Result<Self, String> {
-        let client = reqwest::Client::builder()
+    pub fn open(url: &str) -> Result<Self, CoreError> {
+        // 初始 URL 校验：允许移动端本地回环代理（127.0.0.1/[::1]），其他
+        // 内网/保留/云元数据字面量一律拒绝；域名解析经严格档 resolver 过滤。
+        crate::security::ssrf::validate_url_ip_literal_allow_loopback(url)?;
+        let client = crate::security::ssrf::outbound_client_builder(true)
             // 仅访问直链 CDN，禁用系统代理避免干扰。
             .no_proxy()
             .connect_timeout(CONNECT_TIMEOUT)
             .read_timeout(READ_TIMEOUT)
-            // SSRF 纵深：跳转目标做 IP 字面量校验，防重定向到内网
-            //（对齐桌面端 RemoteRangeReader）。
-            .redirect(crate::security::ssrf::ip_literal_redirect_policy())
-            // DNS pinning：连接复用校验时刻已钉住的公网 IP，杜绝 rebinding TOCTOU
-            .dns_resolver(crate::security::ssrf::pinned_dns_resolver())
             .build()
             .map_err(|e| format!("HTTP client 构建失败: {e}"))?;
 
@@ -107,7 +106,7 @@ impl HttpSeekableReader {
         client: &reqwest::Client,
         url: &str,
         start: u64,
-    ) -> Result<RangeResponse, String> {
+    ) -> Result<RangeResponse, CoreError> {
         let resp = client
             .get(url)
             .header("Range", format!("bytes={start}-"))
@@ -126,14 +125,14 @@ impl HttpSeekableReader {
         } else if status == reqwest::StatusCode::OK {
             // 服务端不支持 Range：全量响应（Content-Length 即文件总长）。
             // 起点固定 0，读取侧按逻辑位置丢弃推进到目标偏移。
-            let total = resp.content_length().map(|n| n as u64);
+            let total = resp.content_length().map(|n| n);
             Ok(RangeResponse {
                 resp,
                 total,
                 start: 0,
             })
         } else {
-            Err(format!("HTTP 状态异常: {status}"))
+            Err(CoreError::from(format!("HTTP 状态异常: {status}")))
         }
     }
 
@@ -156,7 +155,9 @@ impl HttpSeekableReader {
     ) -> io::Result<()> {
         let need_reopen = match &inner.resp {
             None => true,
-            Some(_) => inner.pos < inner.resp_start,
+            // 目标落在响应起点之前，或落在已消费位置之前（向后 seek）：必须重开 Range，
+            // 否则会从当前 resp_pos 继续读，返回错误位置的数据。
+            Some(_) => inner.pos < inner.resp_start || inner.pos < inner.resp_pos,
         };
         if !need_reopen {
             return Ok(());
@@ -191,55 +192,53 @@ impl Read for HttpSeekableReader {
         if buf.is_empty() {
             return Ok(0);
         }
-        let mut inner = self.inner.lock().map_err(|e| io_err(e))?;
+        let mut inner = self.inner.lock().map_err(io_err)?;
 
-        loop {
-            // 1) 保证有起点 ≤ pos 的响应流。
-            Self::ensure_stream(&mut inner, &self.client, &self.url, &mut self.total)?;
+        // 1) 保证有起点 ≤ pos 的响应流。
+        Self::ensure_stream(&mut inner, &self.client, &self.url, &mut self.total)?;
 
-            // 2) 目标位置在当前流内部（200 全量或向前 seek）：丢弃推进。
-            while inner.pos > inner.resp_pos {
-                if inner.pending.is_empty() {
-                    match Self::next_chunk(&mut inner)? {
-                        Some(b) => inner.pending = b,
-                        None => return Err(io_err("流在目标位置前提前结束")),
-                    }
-                }
-                let skip = (inner.pos - inner.resp_pos) as usize;
-                let n = skip.min(inner.pending.len());
-                inner.pending.advance(n);
-                inner.resp_pos += n as u64;
-            }
-
-            // 3) 正常读取（限长不越过总长）。
-            let mut cap = buf.len();
-            if let Some(total) = self.total {
-                let remain = total.saturating_sub(inner.pos) as usize;
-                cap = cap.min(remain);
-                if cap == 0 {
-                    return Ok(0);
-                }
-            }
-            while inner.pending.is_empty() {
+        // 2) 目标位置在当前流内部（200 全量或向前 seek）：丢弃推进。
+        while inner.pos > inner.resp_pos {
+            if inner.pending.is_empty() {
                 match Self::next_chunk(&mut inner)? {
                     Some(b) => inner.pending = b,
-                    // 正常 EOF（服务端响应体自然结束）。
-                    None => return Ok(0),
+                    None => return Err(io_err("流在目标位置前提前结束")),
                 }
             }
-            let n = cap.min(inner.pending.len());
-            buf[..n].copy_from_slice(&inner.pending[..n]);
+            let skip = (inner.pos - inner.resp_pos) as usize;
+            let n = skip.min(inner.pending.len());
             inner.pending.advance(n);
-            inner.pos += n as u64;
             inner.resp_pos += n as u64;
-            return Ok(n);
         }
+
+        // 3) 正常读取（限长不越过总长）。
+        let mut cap = buf.len();
+        if let Some(total) = self.total {
+            let remain = total.saturating_sub(inner.pos) as usize;
+            cap = cap.min(remain);
+            if cap == 0 {
+                return Ok(0);
+            }
+        }
+        while inner.pending.is_empty() {
+            match Self::next_chunk(&mut inner)? {
+                Some(b) => inner.pending = b,
+                // 正常 EOF（服务端响应体自然结束）。
+                None => return Ok(0),
+            }
+        }
+        let n = cap.min(inner.pending.len());
+        buf[..n].copy_from_slice(&inner.pending[..n]);
+        inner.pending.advance(n);
+        inner.pos += n as u64;
+        inner.resp_pos += n as u64;
+        Ok(n)
     }
 }
 
 impl Seek for HttpSeekableReader {
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
-        let mut inner = self.inner.lock().map_err(|e| io_err(e))?;
+        let mut inner = self.inner.lock().map_err(io_err)?;
         let new_pos: i64 = match pos {
             SeekFrom::Start(o) => o as i64,
             SeekFrom::End(o) => {

@@ -35,7 +35,7 @@ pub fn is_valid_email(email: &str) -> bool {
 /// 弦予号是否合法：6-20 个字符，仅 ASCII 字母或数字。
 pub fn validate_ciyuanxi_id(id: &str) -> Result<(), &'static str> {
     let len = id.chars().count();
-    if len < 6 || len > 20 {
+    if !(6..=20).contains(&len) {
         return Err("弦予号长度为 6-20 个字符");
     }
     for c in id.chars() {

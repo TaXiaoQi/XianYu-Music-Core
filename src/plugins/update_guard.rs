@@ -125,7 +125,11 @@ pub fn namesake_match(stored_name: &str, incoming_name: &str) -> bool {
 }
 
 fn version_or_zero(v: &str) -> &str {
-    if v.is_empty() { "0" } else { v }
+    if v.is_empty() {
+        "0"
+    } else {
+        v
+    }
 }
 
 /// 同名替换护栏判定（单点）。
@@ -151,10 +155,7 @@ pub fn should_replace(
         return ReplaceAction::SilentUpdate;
     }
     if old.format == new.format {
-        let cmp = compare_versions(
-            version_or_zero(new.version),
-            version_or_zero(old.version),
-        );
+        let cmp = compare_versions(version_or_zero(new.version), version_or_zero(old.version));
         if cmp != Ordering::Greater {
             return ReplaceAction::Reject;
         }
@@ -167,8 +168,18 @@ pub fn should_replace(
 mod tests {
     use super::*;
 
-    fn meta<'a>(id: &'a str, name: &'a str, format: PluginFormat, version: &'a str) -> PluginGuardMeta<'a> {
-        PluginGuardMeta { id, name, format, version }
+    fn meta<'a>(
+        id: &'a str,
+        name: &'a str,
+        format: PluginFormat,
+        version: &'a str,
+    ) -> PluginGuardMeta<'a> {
+        PluginGuardMeta {
+            id,
+            name,
+            format,
+            version,
+        }
     }
 
     #[test]
@@ -181,23 +192,35 @@ mod tests {
     fn same_id_silent_update() {
         let old = meta("id-1", "A", PluginFormat::MusicFree, "1.3.0");
         let new = meta("id-1", "A", PluginFormat::MusicFree, "0.9.0");
-        assert_eq!(should_replace(Some(&old), &new, false), ReplaceAction::SilentUpdate);
+        assert_eq!(
+            should_replace(Some(&old), &new, false),
+            ReplaceAction::SilentUpdate
+        );
     }
 
     #[test]
     fn same_format_lower_version_rejects() {
         let old = meta("old", "A", PluginFormat::MusicFree, "1.3.0");
         let new = meta("new", "A", PluginFormat::MusicFree, "1.0.7");
-        assert_eq!(should_replace(Some(&old), &new, false), ReplaceAction::Reject);
+        assert_eq!(
+            should_replace(Some(&old), &new, false),
+            ReplaceAction::Reject
+        );
         let equal = meta("new", "A", PluginFormat::MusicFree, "1.3.0");
-        assert_eq!(should_replace(Some(&old), &equal, false), ReplaceAction::Reject);
+        assert_eq!(
+            should_replace(Some(&old), &equal, false),
+            ReplaceAction::Reject
+        );
     }
 
     #[test]
     fn same_format_higher_version_replaces() {
         let old = meta("old", "A", PluginFormat::MusicFree, "1.3.0");
         let new = meta("new", "A", PluginFormat::MusicFree, "1.4.0");
-        assert_eq!(should_replace(Some(&old), &new, false), ReplaceAction::ReplaceWithMigration);
+        assert_eq!(
+            should_replace(Some(&old), &new, false),
+            ReplaceAction::ReplaceWithMigration
+        );
     }
 
     #[test]
@@ -205,25 +228,40 @@ mod tests {
         // mf 兼容脚本 → baka v2：版本重置 v1.0.x < 已装 v1.3.x，仍须替换
         let old = meta("old", "A", PluginFormat::MusicFree, "1.3.0");
         let new = meta("new", "A", PluginFormat::Baka, "1.0.0");
-        assert_eq!(should_replace(Some(&old), &new, false), ReplaceAction::ReplaceWithMigration);
+        assert_eq!(
+            should_replace(Some(&old), &new, false),
+            ReplaceAction::ReplaceWithMigration
+        );
     }
 
     #[test]
     fn empty_versions_normalized_to_zero() {
         let old = meta("old", "A", PluginFormat::MusicFree, "");
         let new = meta("new", "A", PluginFormat::MusicFree, "");
-        assert_eq!(should_replace(Some(&old), &new, false), ReplaceAction::Reject);
+        assert_eq!(
+            should_replace(Some(&old), &new, false),
+            ReplaceAction::Reject
+        );
         let higher = meta("new", "A", PluginFormat::MusicFree, "0.1");
-        assert_eq!(should_replace(Some(&old), &higher, false), ReplaceAction::ReplaceWithMigration);
+        assert_eq!(
+            should_replace(Some(&old), &higher, false),
+            ReplaceAction::ReplaceWithMigration
+        );
     }
 
     #[test]
     fn skip_version_check_bypasses_guard() {
         let old = meta("old", "A", PluginFormat::MusicFree, "9.9.9");
         let new = meta("new", "A", PluginFormat::MusicFree, "0.0.1");
-        assert_eq!(should_replace(Some(&old), &new, true), ReplaceAction::ReplaceWithMigration);
+        assert_eq!(
+            should_replace(Some(&old), &new, true),
+            ReplaceAction::ReplaceWithMigration
+        );
         let same = meta("old", "A", PluginFormat::MusicFree, "0.0.1");
-        assert_eq!(should_replace(Some(&old), &same, true), ReplaceAction::SilentUpdate);
+        assert_eq!(
+            should_replace(Some(&old), &same, true),
+            ReplaceAction::SilentUpdate
+        );
     }
 
     #[test]
@@ -236,7 +274,10 @@ mod tests {
 
     #[test]
     fn invisible_char_set_aligned() {
-        for c in ['\u{200b}', '\u{200e}', '\u{202a}', '\u{202e}', '\u{2060}', '\u{2066}', '\u{2069}', '\u{feff}', '\u{00ad}', '\u{3164}'] {
+        for c in [
+            '\u{200b}', '\u{200e}', '\u{202a}', '\u{202e}', '\u{2060}', '\u{2066}', '\u{2069}',
+            '\u{feff}', '\u{00ad}', '\u{3164}',
+        ] {
             assert!(is_invisible_char(c), "U+{:04X}", c as u32);
         }
         for c in ['a', ' ', '\u{4e2d}', '\u{2000}'] {
@@ -246,7 +287,12 @@ mod tests {
 
     #[test]
     fn format_parse_roundtrip() {
-        for f in [PluginFormat::Lx, PluginFormat::MusicFree, PluginFormat::Baka, PluginFormat::Anime] {
+        for f in [
+            PluginFormat::Lx,
+            PluginFormat::MusicFree,
+            PluginFormat::Baka,
+            PluginFormat::Anime,
+        ] {
             assert_eq!(PluginFormat::parse(f.as_str()), f);
         }
         assert_eq!(PluginFormat::parse("bogus"), PluginFormat::Unknown);

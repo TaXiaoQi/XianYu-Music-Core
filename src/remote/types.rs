@@ -1,9 +1,9 @@
+use crate::error::CoreError;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteSource {
-    // 实现
     pub id: String,
     pub name: String,
     pub provider: String,
@@ -20,7 +20,6 @@ pub struct RemoteSource {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteSourceCredentials {
-    // 实现
     #[serde(default)]
     pub id: String,
     #[serde(default)]
@@ -74,7 +73,6 @@ impl From<RemoteSourceCredentials> for RemoteSource {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteSourceInput {
-    // 实现
     pub id: Option<String>,
     pub name: String,
     pub provider: String,
@@ -87,7 +85,6 @@ pub struct RemoteSourceInput {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteSyncResult {
-    // 实现
     pub source_id: String,
     pub indexed_files: usize,
     pub audio_files: usize,
@@ -97,7 +94,6 @@ pub struct RemoteSyncResult {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteFileEntry {
-    // 实现
     pub remote_path: String,
     pub name: String,
     pub size: u64,
@@ -160,6 +156,7 @@ pub struct RemoteSyncProgress {
 }
 
 /// 解析远程源 JSON 为凭据结构。
-pub fn parse_remote_source(json: &str) -> Result<RemoteSourceCredentials, String> {
-    serde_json::from_str(json).map_err(|e| format!("WebDAV 源 JSON 无效: {e}"))
+pub fn parse_remote_source(json: &str) -> Result<RemoteSourceCredentials, CoreError> {
+    serde_json::from_str(json)
+        .map_err(|e| CoreError::invalid_argument(format!("WebDAV 源 JSON 无效: {e}")))
 }

@@ -1,5 +1,6 @@
 //! 歌词抓取共享 HTTP 管道：SSRF 防护、charset 解码。
 
+use crate::error::CoreError;
 use encoding_rs::{BIG5, EUC_KR, GBK, SHIFT_JIS, UTF_16BE, UTF_16LE};
 
 pub struct HttpResponse {
@@ -73,19 +74,13 @@ pub async fn http_fetch_text(
     method: &str,
     headers: &[(&str, &str)],
     body: Option<&str>,
-) -> Result<HttpResponse, String> {
-    // SSRF 防护：歌词取数仅允许公网 http/https 目标，拒绝内网/回环/元数据等
-    crate::security::ssrf::validate_outbound_url(url)
+) -> Result<HttpResponse, CoreError> {
+    // SSRF 防护：歌词取数仅允许公网 http/https 目标，拒绝内网/回环/元数据等（严格模式）
+    crate::security::ssrf::validate_outbound_url_strict(url)
         .await
         .map_err(|e| e.to_string())?;
 
-    let client = reqwest::Client::builder()
-        // 每个跳转目标都需通过 SSRF 校验
-        .redirect(crate::security::ssrf::ssrf_redirect_policy())
-        // DNS pinning：连接复用校验时刻已钉住的公网 IP，杜绝 rebinding TOCTOU
-        .dns_resolver(crate::security::ssrf::pinned_dns_resolver())
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = crate::security::ssrf::build_outbound_client(true)?;
 
     let mut req = match method {
         "POST" => client.post(url),
@@ -133,6 +128,6 @@ pub async fn http_fetch_binary(
     method: &str,
     headers: &[(&str, &str)],
     body: Option<&str>,
-) -> Result<HttpResponse, String> {
+) -> Result<HttpResponse, CoreError> {
     http_fetch_text(url, method, headers, body).await
 }

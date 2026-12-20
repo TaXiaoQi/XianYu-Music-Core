@@ -1,6 +1,7 @@
 //! 酷狗（kg）歌词抓取：KRC 解密与逐字歌词解析。
 
 use super::*;
+use crate::error::CoreError;
 use base64::Engine;
 use regex::Regex;
 use std::sync::OnceLock;
@@ -18,13 +19,13 @@ const KG_KRC_KEY: [u8; 16] = [
     0x40, 0x47, 0x61, 0x77, 0x5e, 0x32, 0x74, 0x47, 0x51, 0x36, 0x31, 0x2d, 0xce, 0xd2, 0x6e, 0x69,
 ];
 
-fn decode_kg_krc(base64_data: &str) -> Result<String, String> {
+fn decode_kg_krc(base64_data: &str) -> Result<String, CoreError> {
     let b64 = pad_base64(base64_data);
     let buf = base64::engine::general_purpose::STANDARD
         .decode(&b64)
         .map_err(|e| e.to_string())?;
     if buf.len() <= 4 {
-        return Err("KRC data too short".to_string());
+        return Err(CoreError::from("KRC data too short".to_string()));
     }
     let mut data = buf[4..].to_vec();
     for i in 0..data.len() {
@@ -48,7 +49,10 @@ fn decode_kg_krc(base64_data: &str) -> Result<String, String> {
         }
     }
 
-    Err(format!("KRC 解压失败: {}", errors.join(" | ")))
+    Err(CoreError::from(format!(
+        "KRC 解压失败: {}",
+        errors.join(" | ")
+    )))
 }
 
 // ==================== KW Lyric Encryption/Decryption (Kuwo) ====================
@@ -194,9 +198,7 @@ fn kg_get_intv(interval: &str) -> u32 {
     intv
 }
 
-pub async fn fetch_kg_lyric(
-    song_info: &LyricSongInfo,
-) -> Result<Option<LyricResult>, String> {
+pub async fn fetch_kg_lyric(song_info: &LyricSongInfo) -> Result<Option<LyricResult>, CoreError> {
     let name = &song_info.name;
     let hash = song_info.hash.as_deref().unwrap_or(&song_info.songmid);
     let time = song_info
@@ -240,7 +242,7 @@ pub async fn fetch_kg_lyric(
         id_value: &str,
         accesskey: &str,
         fmt: &str,
-    ) -> Result<Option<(String, String)>, String> {
+    ) -> Result<Option<(String, String)>, CoreError> {
         let download_url = format!(
             "http://lyrics.kugou.com/download?ver=1&client=pc&id={}&accesskey={}&fmt={}&charset=utf8",
             id_value,
@@ -282,7 +284,7 @@ pub async fn fetch_kg_lyric(
         Ok(Some((dl_fmt, content)))
     }
 
-    fn parse_kg_lrc_content(content: &str) -> Result<LyricResult, String> {
+    fn parse_kg_lrc_content(content: &str) -> Result<LyricResult, CoreError> {
         let b64 = pad_base64(content);
         let decoded = base64::engine::general_purpose::STANDARD
             .decode(&b64)
@@ -325,7 +327,7 @@ pub async fn fetch_kg_lyric(
         let downloaded = match download_kg_lyric_content(&id_value, accesskey, fmt).await {
             Ok(value) => value,
             Err(error) => {
-                last_error = Some(error);
+                last_error = Some(String::from(error));
                 continue;
             }
         };
@@ -337,7 +339,7 @@ pub async fn fetch_kg_lyric(
             match decode_kg_krc(&content) {
                 Ok(decoded) => return Ok(Some(kg_parse_lyric(&decoded))),
                 Err(error) => {
-                    last_error = Some(error);
+                    last_error = Some(String::from(error));
                     if let Some((fallback_fmt, fallback_content)) =
                         download_kg_lyric_content(&id_value, accesskey, "lrc").await?
                     {
@@ -345,7 +347,7 @@ pub async fn fetch_kg_lyric(
                             match parse_kg_lrc_content(&fallback_content) {
                                 Ok(result) => return Ok(Some(result)),
                                 Err(error) => {
-                                    last_error = Some(error);
+                                    last_error = Some(String::from(error));
                                 }
                             }
                         }
@@ -356,7 +358,7 @@ pub async fn fetch_kg_lyric(
             match parse_kg_lrc_content(&content) {
                 Ok(result) => return Ok(Some(result)),
                 Err(error) => {
-                    last_error = Some(error);
+                    last_error = Some(String::from(error));
                 }
             }
         }

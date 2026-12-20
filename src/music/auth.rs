@@ -1,3 +1,4 @@
+use crate::error::CoreError;
 // music/auth.rs - 账号认证与签名请求
 //
 // 从桌面端（authService.ts + httpClient.ts + md5.ts 迁移）移植：
@@ -50,9 +51,9 @@ const TIME_OFFSET_FILE: &str = "time_offset.txt";
 
 /// 全局 HTTP 客户端单例：复用连接池 / TLS 会话，避免每次请求重建 Client。
 /// 超时通过 per-request `timeout()` 覆盖，不放在全局默认上。
-static HTTP_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+static HTTP_CLIENT: OnceLock<Result<reqwest::Client, CoreError>> = OnceLock::new();
 
-fn http_client() -> &'static Result<reqwest::Client, String> {
+fn http_client() -> &'static Result<reqwest::Client, CoreError> {
     HTTP_CLIENT.get_or_init(|| {
         reqwest::Client::builder()
             // SSRF 纵深：跳转目标做 IP 字面量校验，防重定向到内网
@@ -60,7 +61,7 @@ fn http_client() -> &'static Result<reqwest::Client, String> {
             // DNS pinning：连接复用校验时刻已钉住的公网 IP，杜绝 rebinding TOCTOU
             .dns_resolver(crate::security::ssrf::pinned_dns_resolver())
             .build()
-            .map_err(|e| format!("创建 HTTP 客户端失败: {e}"))
+            .map_err(|e| CoreError::network(format!("创建 HTTP 客户端失败: {e}")))
     })
 }
 
@@ -145,29 +146,29 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 // ─── 凭证存储（文件） ──────────────────────────────────
 
 /// 获取 auth 数据目录（`<data_dir>/auth`）
-fn auth_data_dir(data_dir: &Path) -> Result<PathBuf, String> {
+fn auth_data_dir(data_dir: &Path) -> Result<PathBuf, CoreError> {
     let dir = data_dir.join("auth");
     fs::create_dir_all(&dir).map_err(|e| format!("创建 auth 目录失败: {e}"))?;
     Ok(dir)
 }
 
 /// user JSON 文件路径
-fn user_file_path(data_dir: &Path) -> Result<PathBuf, String> {
+fn user_file_path(data_dir: &Path) -> Result<PathBuf, CoreError> {
     Ok(auth_data_dir(data_dir)?.join("user.json"))
 }
 
 /// base_url 文件路径
-fn base_url_file_path(data_dir: &Path) -> Result<PathBuf, String> {
+fn base_url_file_path(data_dir: &Path) -> Result<PathBuf, CoreError> {
     Ok(auth_data_dir(data_dir)?.join("base_url.txt"))
 }
 
 /// api_secret 文件路径
-fn api_secret_file_path(data_dir: &Path) -> Result<PathBuf, String> {
+fn api_secret_file_path(data_dir: &Path) -> Result<PathBuf, CoreError> {
     Ok(auth_data_dir(data_dir)?.join("api_secret.txt"))
 }
 
 /// token 文件路径
-fn token_file_path(data_dir: &Path) -> Result<PathBuf, String> {
+fn token_file_path(data_dir: &Path) -> Result<PathBuf, CoreError> {
     Ok(auth_data_dir(data_dir)?.join(TOKEN_FILE))
 }
 
@@ -237,7 +238,7 @@ fn read_token(data_dir: &Path) -> Option<String> {
 }
 
 /// 时间偏移文件路径
-fn time_offset_file_path(data_dir: &Path) -> Result<PathBuf, String> {
+fn time_offset_file_path(data_dir: &Path) -> Result<PathBuf, CoreError> {
     Ok(auth_data_dir(data_dir)?.join(TIME_OFFSET_FILE))
 }
 
@@ -259,13 +260,15 @@ fn save_time_offset(data_dir: &Path, offset: i64) {
 }
 
 /// 将 token 写入文件
-fn save_token(data_dir: &Path, token: &str) -> Result<(), String> {
+fn save_token(data_dir: &Path, token: &str) -> Result<(), CoreError> {
     let path = token_file_path(data_dir)?;
-    fs::write(&path, token).map_err(|e| format!("token 写入失败: {e}"))
+    fs::write(&path, token)
+        .map_err(|e| format!("token 写入失败: {e}"))
+        .map_err(CoreError::from)
 }
 
 /// 删除 token 文件
-fn delete_token(data_dir: &Path) -> Result<(), String> {
+fn delete_token(data_dir: &Path) -> Result<(), CoreError> {
     let path = token_file_path(data_dir)?;
     if path.exists() {
         fs::remove_file(&path).map_err(|e| format!("token 删除失败: {e}"))?;
@@ -294,7 +297,7 @@ pub async fn authed_request(
     action: String,
     body: Value,
     fetch_timeout_ms: Option<u64>,
-) -> Result<Value, String> {
+) -> Result<Value, CoreError> {
     let base_url = read_base_url(data_dir);
     let url = format!("{}/?action={}", base_url, action);
     let api_secret = read_api_secret(data_dir);
@@ -311,7 +314,7 @@ pub async fn signed_post_json(
     url: String,
     body: Value,
     fetch_timeout_ms: Option<u64>,
-) -> Result<Value, String> {
+) -> Result<Value, CoreError> {
     let api_secret = read_api_secret(data_dir);
     do_signed_post(
         data_dir,
@@ -420,7 +423,7 @@ async fn do_signed_post(
     body: Value,
     fetch_timeout_ms: Option<u64>,
     api_secret: &str,
-) -> Result<Value, String> {
+) -> Result<Value, CoreError> {
     let timeout_ms = fetch_timeout_ms.unwrap_or(DEFAULT_FETCH_TIMEOUT_MS);
     let client = http_client().as_ref().map_err(|e| e.clone())?;
 
@@ -470,9 +473,16 @@ async fn do_signed_post(
                 }
                 let is_timeout = msg.contains("timeout") || msg.contains("elapsed");
                 return Err(if is_timeout {
-                    format!("请求超时（{}s），action={}", timeout_ms / 1000, action)
+                    CoreError::from(format!(
+                        "请求超时（{}s），action={}",
+                        timeout_ms / 1000,
+                        action
+                    ))
                 } else {
-                    format!("网络请求失败（action={}, {}ms）: {}", action, elapsed, msg)
+                    CoreError::from(format!(
+                        "网络请求失败（action={}, {}ms）: {}",
+                        action, elapsed, msg
+                    ))
                 });
             }
         };
@@ -504,10 +514,10 @@ async fn do_signed_post(
 
         // 检测宝塔 WAF / nginx 错误页面
         if text.contains("宝塔WAF") || text.contains("缓冲区溢出") {
-            return Err(format!(
+            return Err(CoreError::from(format!(
                 "服务器WAF拦截（action={}, HTTP {}）: 请求体过大，触发Nginx缓冲区溢出",
                 action, status
-            ));
+            )));
         }
 
         // 解析 JSON
@@ -527,7 +537,7 @@ async fn do_signed_post(
 }
 
 /// 保存认证凭证：token 与 user JSON 均写入 auth 目录文件。
-pub fn save_auth_credentials(data_dir: &Path, token: String, user: Value) -> Result<(), String> {
+pub fn save_auth_credentials(data_dir: &Path, token: String, user: Value) -> Result<(), CoreError> {
     save_token(data_dir, &token)?;
 
     let user_path = user_file_path(data_dir)?;
@@ -540,7 +550,7 @@ pub fn save_auth_credentials(data_dir: &Path, token: String, user: Value) -> Res
 
 /// 读取认证凭证：从文件读取 token 和 user。
 /// 返回 None 表示未登录。
-pub fn get_auth_credentials(data_dir: &Path) -> Result<Option<AuthCredentials>, String> {
+pub fn get_auth_credentials(data_dir: &Path) -> Result<Option<AuthCredentials>, CoreError> {
     let Some(token) = read_token(data_dir) else {
         return Ok(None);
     };
@@ -558,7 +568,7 @@ pub fn get_auth_credentials(data_dir: &Path) -> Result<Option<AuthCredentials>, 
 }
 
 /// 清除认证凭证：删除 token 和 user 文件。
-pub fn clear_auth_credentials(data_dir: &Path) -> Result<(), String> {
+pub fn clear_auth_credentials(data_dir: &Path) -> Result<(), CoreError> {
     delete_token(data_dir)?;
 
     let user_path = user_file_path(data_dir)?;
@@ -570,7 +580,7 @@ pub fn clear_auth_credentials(data_dir: &Path) -> Result<(), String> {
 }
 
 /// 设置 API 基地址（自定义服务器地址）。
-pub fn set_auth_base_url(data_dir: &Path, base_url: String) -> Result<(), String> {
+pub fn set_auth_base_url(data_dir: &Path, base_url: String) -> Result<(), CoreError> {
     let trimmed = base_url.trim();
     let url = if trimmed.is_empty() {
         DEFAULT_AUTH_BASE_URL.to_string()
@@ -584,13 +594,13 @@ pub fn set_auth_base_url(data_dir: &Path, base_url: String) -> Result<(), String
 }
 
 /// 获取当前 API 基地址。
-pub fn get_auth_base_url(data_dir: &Path) -> Result<String, String> {
+pub fn get_auth_base_url(data_dir: &Path) -> Result<String, CoreError> {
     Ok(read_base_url(data_dir))
 }
 
 /// 设置 API 签名密钥（自建服务器使用）。空值 = 恢复内置默认密钥：
 /// 删除文件而不是把默认密钥写盘。
-pub fn set_auth_api_secret(data_dir: &Path, api_secret: String) -> Result<(), String> {
+pub fn set_auth_api_secret(data_dir: &Path, api_secret: String) -> Result<(), CoreError> {
     let trimmed = api_secret.trim();
     let path = api_secret_file_path(data_dir)?;
     if trimmed.is_empty() {
@@ -599,11 +609,13 @@ pub fn set_auth_api_secret(data_dir: &Path, api_secret: String) -> Result<(), St
         }
         return Ok(());
     }
-    fs::write(&path, trimmed).map_err(|e| format!("api_secret 文件写入失败: {e}"))
+    fs::write(&path, trimmed)
+        .map_err(|e| format!("api_secret 文件写入失败: {e}"))
+        .map_err(CoreError::from)
 }
 
 /// 获取当前 API 签名密钥。
-pub fn get_auth_api_secret(data_dir: &Path) -> Result<String, String> {
+pub fn get_auth_api_secret(data_dir: &Path) -> Result<String, CoreError> {
     Ok(read_api_secret(data_dir))
 }
 
@@ -620,9 +632,13 @@ mod api_secret_tests {
     #[test]
     fn legacy_default_secret_is_stale() {
         // 2.0.1 及更早的内置默认密钥：升级用户盘上最常见的残留值
-        assert!(is_stale_saved_secret("bf027fedb4d1b4f969c10495f12f17042bf0de02de128200"));
+        assert!(is_stale_saved_secret(
+            "bf027fedb4d1b4f969c10495f12f17042bf0de02de128200"
+        ));
         // 2026-10-28 轮换前的默认密钥
-        assert!(is_stale_saved_secret("acca7562ecaf830fcce45814f110eacea83ecf9cf52320c3"));
+        assert!(is_stale_saved_secret(
+            "acca7562ecaf830fcce45814f110eacea83ecf9cf52320c3"
+        ));
     }
 
     #[test]
@@ -634,7 +650,9 @@ mod api_secret_tests {
     fn custom_secret_is_kept() {
         // 自建服务器用户手填的密钥必须原样保留
         assert!(!is_stale_saved_secret("my-private-server-key"));
-        assert!(!is_stale_saved_secret("bf027fedb4d1b4f969c10495f12f17042bf0de02de1282x"));
+        assert!(!is_stale_saved_secret(
+            "bf027fedb4d1b4f969c10495f12f17042bf0de02de1282x"
+        ));
     }
 }
 

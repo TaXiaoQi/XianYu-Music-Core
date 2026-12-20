@@ -33,6 +33,12 @@ pub struct ModulationRack {
     delay_dl: [DelayLine; 2],
 }
 
+impl Default for ModulationRack {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ModulationRack {
     // ModulationRack
     pub fn new() -> Self {

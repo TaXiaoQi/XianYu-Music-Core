@@ -1,3 +1,4 @@
+use crate::error::CoreError;
 // 移动云盘（139）业务代理（hcy 新版签名协议）。
 //
 // 2026-10-16 v2：老 orchestration 编排接口（personalCloud/catalog/
@@ -344,29 +345,36 @@ async fn request_follow(
     url: &str,
     headers: &[(String, String)],
     body: Option<Body>,
-) -> Result<Outbound, String> {
+) -> Result<Outbound, CoreError> {
     let mut current = url.to_string();
     let mut m = method.to_string();
     let mut b = body;
+    let mut current_headers = headers.to_vec();
     let mut hops = 0usize;
     loop {
-        let resp = http::request(&m, &current, headers, b.as_ref()).await?;
+        let resp = http::request(&m, &current, &current_headers, b.as_ref()).await?;
         if !(300..400).contains(&resp.status) {
             return Ok(resp);
         }
         let loc = resp.location().unwrap_or_default();
         if loc.is_empty() {
-            return Err(format!("网络请求失败: 重定向缺少 Location: {current}"));
+            return Err(CoreError::from(format!(
+                "网络请求失败: 重定向缺少 Location: {current}"
+            )));
         }
         if hops >= 5 {
-            return Err(format!("网络请求失败: 重定向次数超限: {current}"));
+            return Err(CoreError::from(format!(
+                "网络请求失败: 重定向次数超限: {current}"
+            )));
         }
         hops += 1;
         if resp.status == 303 || (resp.status == 302 && m != "GET") {
             m = "GET".to_string();
             b = None;
         }
-        current = resolve_url(&current, &loc);
+        let next = resolve_url(&current, &loc);
+        current_headers = http::redirect_headers(&current, &next, &current_headers);
+        current = next;
     }
 }
 
@@ -374,7 +382,7 @@ async fn post_json_follow(
     url: &str,
     headers: &[(String, String)],
     body: &Value,
-) -> Result<Outbound, String> {
+) -> Result<Outbound, CoreError> {
     request_follow("POST", url, headers, Some(Body::Json(body.clone()))).await
 }
 
@@ -710,325 +718,7 @@ async fn share_direct_link(req: &CloudReq) -> Result<CloudOut, (i32, String)> {
     )))
 }
 
-/// best-effort 转存（139 分享本可直链，转存作为留档兜底）：失败静默忽略。
-async fn transfer_share(req: &CloudReq) -> Result<CloudOut, (i32, String)> {
-    require_cred(req)?;
-    let share = req.param_obj("share");
-    let ids: Vec<Value> = share
-        .get("files")
-        .and_then(Value::as_array)
-        .map(|l| {
-            l.iter()
-                .map(|f| f.get("id").cloned().unwrap_or(json!("")))
-                .collect()
-        })
-        .unwrap_or_default();
-    let _ = post_json_follow(
-        "https://share-kd-njs.yun.139.com/yun-share/richlifeApp/devapp/IBatchOprTask/createOuterLinkBatchOprTask",
-        &h_headers(&req.cred_str("cookie")),
-        &json!({
-            "outLinkGUID": jstr(share.get("shareId")),
-            "passcode": jstr(share.get("passcode")),
-            "taskType": 2,
-            "fileIds": ids,
-        }),
-    )
-    .await;
-    Ok(CloudOut::plain(json!(
-        { "files": share.get("files").cloned().unwrap_or_else(|| json!([])) }
-    )))
-}
-
-/// 直链（hcy/file/getDownloadUrl，{fileId} 报文）：优先 cdnUrl（cdnSwitch），
-/// 回落 url。
-async fn direct_link(req: &CloudReq) -> Result<CloudOut, (i32, String)> {
-    require_cred(req)?;
-    let file = req.param_obj("file");
-    let (basic, rotated) = prepare_auth(req).await?;
-    let j = hcy_post(
-        &basic,
-        &format!("{HCYSVC}/file/getDownloadUrl"),
-        &json!({ "fileId": jstr(file.get("id")) }),
-    )
-    .await?;
-    let data = j
-        .get("data")
-        .filter(|d| d.is_object())
-        .cloned()
-        .unwrap_or(json!({}));
-    let cdn_switch = data.get("cdnSwitch").and_then(Value::as_i64) == Some(1);
-    let url = if cdn_switch {
-        jstr(data.get("cdnUrl"))
-    } else {
-        jstr(data.get("url"))
-    };
-    if url.is_empty() {
-        return Err(biz_err("直链获取失败"));
-    }
-    let name = jstr(file.get("name"));
-    let size = file.get("size").and_then(Value::as_i64).unwrap_or(0);
-    let out = direct_link_json(
-        &url,
-        json!({ "User-Agent": STREAM_UA }),
-        Some(&name),
-        Some(size),
-        Some(now_ms() + DIRECT_TTL_MS),
-    );
-    Ok(match rotated {
-        Some(new_auth) => CloudOut::rotated(out, json!({ "authorization": new_auth })),
-        None => CloudOut::plain(out),
-    })
-}
-
-pub async fn dispatch(req: &CloudReq) -> Result<CloudOut, (i32, String)> {
-    match req.op.as_str() {
-        "validate" => validate(req).await,
-        "list_dir" => list_dir(req).await,
-        "search_files" => search_files(req).await,
-        "parse_share" => parse_share(req).await,
-        "transfer_share" => transfer_share(req).await,
-        "direct_link" => direct_link(req).await,
-        "share_direct_link" => share_direct_link(req).await,
-        _ => Err((400, "未知操作".to_string())),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cal_sign_official_vector() {
-        // 独立实现（PowerShell .NET md5/base64）生成的对照向量，算法逐行
-        // 对齐 OpenList drivers/139 calSign。
-        assert_eq!(
-            cal_sign(
-                r#"{"a":"周深歌单123"}"#,
-                "1792128233219",
-                "abcdefgh12345678"
-            ),
-            "D6093DD9F20B51DD65ECBA49D16CA220"
-        );
-        // encodeURIComponent 保留字符语义：!'()* 原样、空格 %20。
-        assert_eq!(
-            js_encode_uri_component("a b!c*d'e(f)g~h-i_j.k"),
-            "a%20b!c*d'e(f)g~h-i_j.k"
-        );
-        assert_eq!(js_encode_uri_component("周"), "%E5%91%A8");
-    }
-
-    #[test]
-    fn authorization_roundtrip() {
-        let st = parse_authorization(&B64.encode(b"pc:16608240512:1|a|b|9999999999999|c")).unwrap();
-        assert_eq!(st.account, "16608240512");
-        assert_eq!(st.token, "1|a|b|9999999999999|c");
-        assert_eq!(st.expiry_ms, 9999999999999);
-        assert_eq!(
-            st.basic,
-            format!(
-                "Basic {}",
-                B64.encode(b"pc:16608240512:1|a|b|9999999999999|c")
-            )
-        );
-        // 非法 base64 / 非 pc 前缀 / 空 token → 过期。
-        assert!(parse_authorization("%%%").is_err());
-        assert!(parse_authorization(&B64.encode(b"xx:a:b")).is_err());
-        assert!(parse_authorization(&B64.encode(b"pc:a:")).is_err());
-        assert!(parse_authorization(&B64.encode(b"pc:a:short")).is_ok());
-    }
-
-    #[test]
-    fn format_unix_ts_shape() {
-        // 2026-10-16 06:03:53 UTC = 1792130633（PowerShell 独立核验）。
-        assert_eq!(format_unix_ts(1792130633), "2026-10-16 06:03:53");
-        assert_eq!(format_unix_ts(0), "1970-01-01 00:00:00");
-    }
-
-    #[test]
-    fn hcy_headers_shape() {
-        let h = hcy_headers("Basic eGc=", r#"{"a":1}"#);
-        let keys: Vec<&str> = h.iter().map(|(k, _)| k.as_str()).collect();
-        for need in [
-            "User-Agent",
-            "Accept",
-            "Authorization",
-            "Caller",
-            "CMS-DEVICE",
-            "mcloud-channel",
-            "mcloud-client",
-            "mcloud-route",
-            "mcloud-sign",
-            "mcloud-version",
-            "Origin",
-            "Referer",
-            "x-DeviceInfo",
-            "x-huawei-channelSrc",
-            "x-inner-ntwk",
-            "x-m4c-caller",
-            "x-m4c-src",
-            "x-SvcType",
-            "X-Yun-Api-Version",
-            "X-Yun-App-Channel",
-            "X-Yun-Channel-Source",
-            "X-Yun-Client-Info",
-            "X-Yun-Module-Type",
-            "X-Yun-Svc-Type",
-            "Inner-Hcy-Router-Https",
-        ] {
-            assert!(keys.contains(&need), "missing {need}");
-        }
-        let sign = h.iter().find(|(k, _)| k == "mcloud-sign").unwrap();
-        let parts: Vec<&str> = sign.1.split(',').collect();
-        assert_eq!(parts.len(), 3);
-        assert_eq!(parts[2].len(), 32);
-        assert_eq!(parts[2].to_uppercase(), parts[2]);
-    }
-
-    #[test]
-    fn list_body_shape() {
-        let b = list_body("/", "");
-        assert_eq!(b["parentFileId"], "/");
-        assert_eq!(b["orderBy"], "updated_at");
-        assert_eq!(b["pageInfo"]["pageSize"], json!(100));
-        assert_eq!(b["pageInfo"]["pageCursor"], "");
-        let b2 = list_body("/", "CUR1");
-        assert_eq!(b2["pageInfo"]["pageCursor"], "CUR1");
-        // 旧约定 "root"/空 归一为 "/"（实测 hcy 对 "root" 回空列表）。
-        assert_eq!(list_body("root", "")["parentFileId"], "/");
-        assert_eq!(list_body("", "")["parentFileId"], "/");
-        assert_eq!(list_body("abc", "")["parentFileId"], "abc");
-    }
-
-    #[test]
-    fn item_mapping() {
-        let e = json!({
-            "fileId": "f1",
-            "name": "song.flac",
-            "type": "file",
-            "size": 9,
-            "parentFileId": "p9",
-        });
-        let f = file_from_item(&e);
-        assert_eq!(f["id"], "f1");
-        assert_eq!(f["name"], "song.flac");
-        assert_eq!(f["isDir"], false);
-        assert_eq!(f["size"], 9);
-        assert_eq!(f["parentId"], "p9");
-        let d = file_from_item(&json!({ "fileId": "d1", "name": "相册", "type": "folder" }));
-        assert_eq!(d["isDir"], true);
-        assert_eq!(d["parentId"], "");
-    }
-
-    #[test]
-    fn jstr_semantics() {
-        assert_eq!(jstr(Some(&json!("a"))), "a");
-        assert_eq!(jstr(Some(&json!(5))), "5");
-        assert_eq!(jstr(Some(&json!(null))), "");
-        assert_eq!(jstr(None), "");
-    }
-
-    #[test]
-    fn content_item_mapping() {
-        let e = json!({
-            "contentId": "c1",
-            "contentName": "a.flac",
-            "isCatalog": 0,
-            "contentSize": 123,
-            "parentCatalogId": "p9",
-        });
-        let f = file_from_content(&e, "root");
-        assert_eq!(f["id"], "c1");
-        assert_eq!(f["name"], "a.flac");
-        assert_eq!(f["isDir"], false);
-        assert_eq!(f["size"], 123);
-        assert_eq!(f["parentId"], "p9");
-    }
-
-    #[test]
-    fn share_list_body_shape() {
-        let r = &share_list_body("GUID1", "k3")["getOutLinkInfoReq"];
-        assert_eq!(r["linkID"], "GUID1");
-        assert_eq!(r["passwd"], "k3");
-        // 根目录 pCaID 固定字符串 "root"（空串/-1/0 实测均回空列表）。
-        assert_eq!(r["pCaID"], "root");
-        assert_eq!(r["bNum"], json!(1));
-        assert_eq!(r["eNum"], json!(100));
-        assert_eq!(r["srtDr"], json!(1));
-        assert_eq!(r["caSrt"], "");
-        assert_eq!(r["coSrt"], "");
-    }
-
-    #[test]
-    fn share_dl_body_shape() {
-        let r = &share_dl_body("GUID1", "/caID/coID", "16608240512")["dlFromOutLinkReqV3"];
-        assert_eq!(r["linkID"], "GUID1");
-        assert_eq!(r["account"], "16608240512");
-        assert_eq!(r["coIDLst"]["item"], json!(["/caID/coID"]));
-    }
-
-    #[test]
-    fn outlink_item_mapping() {
-        // 2026-10 新协议 coLst 条目：path 优先作 id（dlFromOutLinkV3 用它），
-        // 缺失回落 coID；目录条目不进 coLst。
-        let f = file_from_outlink(&json!({
-            "coID": "FlhXF9",
-            "coName": "天天-陶喆.flac",
-            "coType": 2,
-            "coSize": 29768198,
-            "path": "/FlhXF9",
-        }));
-        assert_eq!(f["id"], "/FlhXF9");
-        assert_eq!(f["name"], "天天-陶喆.flac");
-        assert_eq!(f["isDir"], json!(false));
-        assert_eq!(f["size"], json!(29768198));
-        let f2 = file_from_outlink(&json!({ "coID": "X1", "coName": "a.mp3" }));
-        assert_eq!(f2["id"], "X1");
-        assert_eq!(f2["name"], "a.mp3");
-    }
-
-    #[test]
-    fn share_headers_signed_shape() {
-        let h = share_headers_signed(r#"{"getOutLinkInfoReq":{"linkID":"G"}}"#);
-        let keys: Vec<&str> = h.iter().map(|(k, _)| k.as_str()).collect();
-        // 匿名分享网关头：不带 Authorization / Caller。
-        assert!(!keys.contains(&"Authorization"));
-        assert!(!keys.contains(&"Caller"));
-        for need in [
-            "CMS-DEVICE",
-            "mcloud-sign",
-            "mcloud-client",
-            "X-Yun-Module-Type",
-        ] {
-            assert!(keys.contains(&need), "missing {need}");
-        }
-        let ct = h.iter().find(|(k, _)| *k == "Content-Type").unwrap();
-        assert_eq!(ct.1, "application/json;charset=UTF-8");
-        let sign = h.iter().find(|(k, _)| k == "mcloud-sign").unwrap();
-        let parts: Vec<&str> = sign.1.split(',').collect();
-        assert_eq!(parts.len(), 3);
-        assert_eq!(parts[2].len(), 32);
-        assert_eq!(parts[2].to_uppercase(), parts[2]);
-    }
-
-    #[test]
-    fn redirect_resolution() {
-        assert_eq!(
-            resolve_url("https://a.com/x", "https://b.com/y"),
-            "https://b.com/y"
-        );
-        assert_eq!(
-            resolve_url("https://a.com/x", "//b.com/y"),
-            "https://b.com/y"
-        );
-        assert_eq!(resolve_url("https://a.com/x", "/y"), "https://a.com/y");
-        assert_eq!(resolve_url("https://a.com/x/y", "z"), "https://a.com/x/z");
-    }
-
-    #[test]
-    fn xml_tag_extract() {
-        let xml = "<root><return>0</return><token>abc|1|d|1792|</token><desc>ok</desc></root>";
-        assert_eq!(xml_tag(xml, "return").as_deref(), Some("0"));
-        assert_eq!(xml_tag(xml, "token").as_deref(), Some("abc|1|d|1792|"));
-        assert_eq!(xml_tag(xml, "missing"), None);
-    }
-}
+#[path = "mobile139_share_ops.rs"]
+mod share_ops;
+use share_ops::*;
+pub use share_ops::*;

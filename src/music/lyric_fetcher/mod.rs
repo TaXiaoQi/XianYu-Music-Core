@@ -9,6 +9,7 @@
 // - mg (咪咕): copyrightId 资源接口 + 回退端点（对齐桌面端 migu.rs）
 
 //! 拆分说明：QRC 解密见 qrc_crypto，HTTP 管道见 http_util，各音源见 source_*。
+use crate::error::CoreError;
 
 use serde::{Deserialize, Serialize};
 
@@ -34,7 +35,7 @@ use source_wy::*;
 /// 部分字段只在特定歌词源（酷狗/腾讯/网易）分支被消费，其余随 payload 保留。
 #[derive(Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
+#[allow(dead_code, reason = "跨端兼容/保留接口：供宿主薄壳或后续功能使用")]
 pub struct LyricSongInfo {
     pub songmid: String,
     pub hash: Option<String>,
@@ -104,7 +105,7 @@ pub fn decode_html_entities(s: &str) -> String {
     out
 }
 
-fn decompress_zlib_sync_flush(bytes: &[u8]) -> Result<Vec<u8>, String> {
+fn decompress_zlib_sync_flush(bytes: &[u8]) -> Result<Vec<u8>, CoreError> {
     use flate2::{Decompress, FlushDecompress, Status};
     let mut d = Decompress::new(true);
     let mut out = Vec::with_capacity(bytes.len() * 3 + 64);
@@ -114,7 +115,7 @@ fn decompress_zlib_sync_flush(bytes: &[u8]) -> Result<Vec<u8>, String> {
     loop {
         guard += 1;
         if guard > 1_000_000 {
-            return Err("zlib inflate loop limit".to_string());
+            return Err(CoreError::from("zlib inflate loop limit".to_string()));
         }
         let before = d.total_out();
         let available_in = bytes.len().saturating_sub(in_pos);
@@ -143,7 +144,7 @@ fn decompress_zlib_sync_flush(bytes: &[u8]) -> Result<Vec<u8>, String> {
 
 // ==================== Deflate/Zlib Decompression ====================
 
-fn decompress_deflate_to_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {
+fn decompress_deflate_to_bytes(bytes: &[u8]) -> Result<Vec<u8>, CoreError> {
     use flate2::read::DeflateDecoder;
     use std::io::Read;
     let mut decoder = DeflateDecoder::new(bytes);
@@ -154,7 +155,7 @@ fn decompress_deflate_to_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {
     Ok(result)
 }
 
-fn decompress_zlib_to_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {
+fn decompress_zlib_to_bytes(bytes: &[u8]) -> Result<Vec<u8>, CoreError> {
     use flate2::read::ZlibDecoder;
     use std::io::Read;
     let mut decoder = ZlibDecoder::new(bytes);
@@ -165,7 +166,7 @@ fn decompress_zlib_to_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {
     Ok(result)
 }
 
-fn decompress_zlib_to_bytes_skip_header(bytes: &[u8]) -> Result<Vec<u8>, String> {
+fn decompress_zlib_to_bytes_skip_header(bytes: &[u8]) -> Result<Vec<u8>, CoreError> {
     // Try normal zlib first
     if let Ok(result) = decompress_zlib_to_bytes(bytes) {
         return Ok(result);
@@ -176,10 +177,10 @@ fn decompress_zlib_to_bytes_skip_header(bytes: &[u8]) -> Result<Vec<u8>, String>
             return Ok(result);
         }
     }
-    Err("zlib decompression failed".to_string())
+    Err(CoreError::from("zlib decompression failed".to_string()))
 }
 
-fn decompress_gzip_to_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {
+fn decompress_gzip_to_bytes(bytes: &[u8]) -> Result<Vec<u8>, CoreError> {
     use flate2::read::GzDecoder;
     use std::io::Read;
     let mut decoder = GzDecoder::new(bytes);
@@ -202,7 +203,7 @@ fn bytes_to_lossy_string(bytes: Vec<u8>) -> String {
 pub async fn fetch_lyric_from_source(
     source: String,
     song_info: LyricSongInfo,
-) -> Result<Option<LyricResult>, String> {
+) -> Result<Option<LyricResult>, CoreError> {
     let result = match source.as_str() {
         "kg" => fetch_kg_lyric(&song_info).await?,
         "kw" => fetch_kw_lyric(&song_info).await?,

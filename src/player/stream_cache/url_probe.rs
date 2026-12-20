@@ -237,10 +237,10 @@ pub fn find_any_http_url(value: &serde_json::Value) -> Option<String> {
     match value {
         serde_json::Value::String(s) => {
             let clean = sanitize_extracted_audio_url(s);
-            if clean.starts_with("http://") || clean.starts_with("https://") {
-                if !is_obviously_non_audio_url(&clean) {
-                    return Some(clean);
-                }
+            if (clean.starts_with("http://") || clean.starts_with("https://"))
+                && !is_obviously_non_audio_url(&clean)
+            {
+                return Some(clean);
             }
             // 处理协议相对 URL：//cdn.example.com/path
             if s.starts_with("//") {

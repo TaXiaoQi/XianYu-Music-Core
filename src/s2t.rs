@@ -36,7 +36,11 @@ pub fn s2t_convert(
     if word_map.is_empty() && char_map.is_empty() {
         return text.to_string();
     }
-    let max_phrase_len = word_map.keys().map(|k| k.chars().count()).max().unwrap_or(0);
+    let max_phrase_len = word_map
+        .keys()
+        .map(|k| k.chars().count())
+        .max()
+        .unwrap_or(0);
     let chars: Vec<char> = text.chars().collect();
     let mut buf = String::with_capacity(text.len());
     let mut i = 0;
@@ -72,7 +76,10 @@ mod tests {
     use std::collections::HashMap;
 
     fn map(pairs: &[(&str, &str)]) -> HashMap<String, String> {
-        pairs.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+        pairs
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect()
     }
 
     fn cmap(pairs: &[(char, char)]) -> HashMap<char, char> {

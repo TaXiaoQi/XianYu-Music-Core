@@ -1,3 +1,4 @@
+use crate::error::CoreError;
 // 歌单导入 common：类型契约 + HTTP/格式化工具。
 // 由前端 playlistImportBase.ts / musicFormat.ts 下沉而来，返回形状与
 // 热修 JS 模块（playlist_import）逐字段一致，serde 字段名被前端依赖，冻结。
@@ -181,7 +182,7 @@ pub async fn http_fetch_json(
     headers: &[(&str, &str)],
     body: Option<&str>,
     form: Option<&[(&str, &str)]>,
-) -> Result<HttpJsonResponse, String> {
+) -> Result<HttpJsonResponse, CoreError> {
     // 默认头在前，调用方同名头覆盖（对齐 TS 对象展开语义）
     let mut merged: Vec<(String, String)> = vec![
         ("User-Agent".to_string(), DEFAULT_UA.to_string()),
@@ -236,7 +237,7 @@ pub async fn http_fetch_json(
 
     if resp.status >= 400 {
         let preview: String = resp.body.chars().take(500).collect();
-        eprintln!("[playlist_fetcher] HTTP {} body: {}", resp.status, preview);
+        log::warn!("[playlist_fetcher] HTTP {} body: {}", resp.status, preview);
     }
 
     let text = resp.body;

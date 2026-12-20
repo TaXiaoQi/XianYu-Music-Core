@@ -175,7 +175,7 @@ pub fn lx_build_enhanced_body(body: &str, entries: &[LxWordEntry]) -> String {
     }
 
     let mut converted = String::new();
-    let has_text_before_first_marker = body[..entries[0].index].trim().len() > 0;
+    let has_text_before_first_marker = !body[..entries[0].index].trim().is_empty();
 
     if has_text_before_first_marker {
         // 酷我：字<时间>字<时间>。文本取自上一标记结束到当前标记开始，

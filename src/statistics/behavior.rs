@@ -1,4 +1,5 @@
 use super::*;
+use crate::error::CoreError;
 
 /// 行为统计结果
 #[derive(Serialize)]
@@ -36,9 +37,9 @@ pub struct TopAlbum {
 pub fn get_behavior_stats(
     conn: &rusqlite::Connection,
     time_range: TimeRange,
-) -> Result<BehaviorStats, String> {
+) -> Result<BehaviorStats, CoreError> {
     if matches!(time_range, TimeRange::All) {
-        return aggregate_behavior_stats(&conn);
+        return aggregate_behavior_stats(conn);
     }
 
     // 构建时间条件
@@ -235,7 +236,7 @@ pub fn get_behavior_stats(
 
         for row in rows.flatten() {
             let offset = row.0;
-            if offset >= 0 && offset < 7 {
+            if (0..7).contains(&offset) {
                 recent_activity[offset as usize] = row.1;
             }
         }
@@ -267,7 +268,7 @@ pub struct ListenDurations {
 }
 
 /// 获取三个周期的听歌时长（日/周/总），用于排行榜分周期上报
-pub fn get_listen_durations(conn: &rusqlite::Connection) -> Result<ListenDurations, String> {
+pub fn get_listen_durations(conn: &rusqlite::Connection) -> Result<ListenDurations, CoreError> {
     // 今日：从 daily_stats 表取今天的 play_time_ms
     let daily_ms: i64 = conn
         .query_row(

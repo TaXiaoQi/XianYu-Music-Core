@@ -31,7 +31,9 @@ pub fn fallback_is_online(source_type: Option<&str>, path: &str) -> bool {
 
 /// song_hash 合法形态：32 位小写 hex（md5 输出）。
 pub fn is_valid_song_hash_format(h: &str) -> bool {
-    h.len() == 32 && h.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    h.len() == 32
+        && h.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
 fn md5_hex(text: &str) -> String {
@@ -70,7 +72,11 @@ pub fn recompute_diff_key(song: &Value) -> Option<String> {
 /// 无 / 非法 song_hash 时走与旧行为一致的兜底（无 title 时仍产出
 /// `md5("|artist|local")`，避免空键导致去重串桶）。
 pub fn song_diff_key(song: &Value) -> String {
-    if let Some(h) = song.get("song_hash").and_then(Value::as_str).filter(|h| !h.is_empty()) {
+    if let Some(h) = song
+        .get("song_hash")
+        .and_then(Value::as_str)
+        .filter(|h| !h.is_empty())
+    {
         if !is_valid_song_hash_format(h) {
             // hash 格式非法 → 忽略客户端值
         } else {
@@ -136,11 +142,21 @@ mod tests {
 
     #[test]
     fn is_valid_song_hash_format_cases() {
-        assert!(is_valid_song_hash_format("0123456789abcdef0123456789abcdef"));
-        assert!(!is_valid_song_hash_format("0123456789ABCDEF0123456789ABCDEF"));
-        assert!(!is_valid_song_hash_format("0123456789abcdef0123456789abcde"));
-        assert!(!is_valid_song_hash_format("0123456789abcdef0123456789abcdef0"));
-        assert!(!is_valid_song_hash_format("0123456789abcdef0123456789abcdeg"));
+        assert!(is_valid_song_hash_format(
+            "0123456789abcdef0123456789abcdef"
+        ));
+        assert!(!is_valid_song_hash_format(
+            "0123456789ABCDEF0123456789ABCDEF"
+        ));
+        assert!(!is_valid_song_hash_format(
+            "0123456789abcdef0123456789abcde"
+        ));
+        assert!(!is_valid_song_hash_format(
+            "0123456789abcdef0123456789abcdef0"
+        ));
+        assert!(!is_valid_song_hash_format(
+            "0123456789abcdef0123456789abcdeg"
+        ));
         assert!(!is_valid_song_hash_format(""));
     }
 
@@ -164,7 +180,13 @@ mod tests {
 
     #[test]
     fn is_online_sync_path_prefixes() {
-        for p in ["remote://a", "lx://wy/1", "plugin://kw/2", "http://x/y", "https://x/y"] {
+        for p in [
+            "remote://a",
+            "lx://wy/1",
+            "plugin://kw/2",
+            "http://x/y",
+            "https://x/y",
+        ] {
             assert!(is_online_sync_path(p), "{}", p);
         }
         for p in ["C:/m/f.mp3", "/home/a.flac", "local://x", ""] {

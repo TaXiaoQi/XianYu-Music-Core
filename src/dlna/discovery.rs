@@ -2,12 +2,13 @@
 
 use super::soap::extract_tag;
 use super::types::DlnaDevice;
+use crate::error::CoreError;
 
 /// 抓取设备描述 XML 并解析出 friendlyName / AVT / RCS 控制端点。
 pub async fn describe_device(
     client: &reqwest::Client,
     location: &str,
-) -> Result<DlnaDevice, String> {
+) -> Result<DlnaDevice, CoreError> {
     let text = client
         .get(location)
         .timeout(std::time::Duration::from_secs(6))
@@ -48,9 +49,9 @@ pub async fn describe_device(
     }
 
     if avt.is_none() {
-        return Err(format!(
+        return Err(CoreError::from(format!(
             "{friendly_name} 不支持 AVTransport（非 DLNA 渲染器）"
-        ));
+        )));
     }
 
     Ok(DlnaDevice {

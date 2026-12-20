@@ -224,29 +224,45 @@ pub fn playlist_sort_compare(sort: PlaylistSort, a: &SortSong, b: &SortSong) -> 
         SortDimension::Custom => Ordering::Equal,
         SortDimension::Title => {
             let c = cmp_text_lower(title_key(a), title_key(b));
-            if desc { c.reverse() } else { c }
+            if desc {
+                c.reverse()
+            } else {
+                c
+            }
         }
         SortDimension::Artist => {
             let c = cmp_text_lower(a.artist, b.artist);
-            if desc { c.reverse() } else { c }
+            if desc {
+                c.reverse()
+            } else {
+                c
+            }
         }
         SortDimension::Name => {
             let c = cmp_text_lower(file_base_name(a.path), file_base_name(b.path));
-            if desc { c.reverse() } else { c }
+            if desc {
+                c.reverse()
+            } else {
+                c
+            }
         }
         SortDimension::AddedAt => {
             let aa = a.added_at_ms;
             let bb = b.added_at_ms;
             // null 恒沉底（不随方向翻转）；有值部分按方向比较
-            let c = match (aa, bb) {
+
+            match (aa, bb) {
                 (None, None) => Ordering::Equal,
                 (None, Some(_)) => Ordering::Greater,
                 (Some(_), None) => Ordering::Less,
                 (Some(x), Some(y)) => {
-                    if desc { y.cmp(&x) } else { x.cmp(&y) }
+                    if desc {
+                        y.cmp(&x)
+                    } else {
+                        x.cmp(&y)
+                    }
                 }
-            };
-            c
+            }
         }
     }
 }
@@ -291,11 +307,23 @@ mod tests {
             assert_eq!(PlaylistSort::parse_pref(s.pref_name()), Some(s));
         }
         assert_eq!(PlaylistSort::parse_pref("bogus"), None);
-        assert_eq!(PlaylistSort::parse_desktop_mode("added_at"), Some(PlaylistSort::AddedAtDesc));
-        assert_eq!(PlaylistSort::parse_desktop_mode("added_at_asc"), Some(PlaylistSort::AddedAtAsc));
-        assert_eq!(PlaylistSort::parse_desktop_mode("title"), Some(PlaylistSort::TitleAsc));
+        assert_eq!(
+            PlaylistSort::parse_desktop_mode("added_at"),
+            Some(PlaylistSort::AddedAtDesc)
+        );
+        assert_eq!(
+            PlaylistSort::parse_desktop_mode("added_at_asc"),
+            Some(PlaylistSort::AddedAtAsc)
+        );
+        assert_eq!(
+            PlaylistSort::parse_desktop_mode("title"),
+            Some(PlaylistSort::TitleAsc)
+        );
         assert_eq!(PlaylistSort::parse_desktop_mode("bogus"), None);
-        assert_eq!(PlaylistSort::AddedAtAsc.desktop_mode(), Some("added_at_asc"));
+        assert_eq!(
+            PlaylistSort::AddedAtAsc.desktop_mode(),
+            Some("added_at_asc")
+        );
         assert_eq!(PlaylistSort::TitleDesc.desktop_mode(), None);
     }
 
@@ -321,7 +349,10 @@ mod tests {
                 }
             }
         }
-        assert_eq!(PlaylistSort::from_dimension(SortDimension::Custom, false), PlaylistSort::Custom);
+        assert_eq!(
+            PlaylistSort::from_dimension(SortDimension::Custom, false),
+            PlaylistSort::Custom
+        );
     }
 
     #[test]
@@ -336,22 +367,34 @@ mod tests {
     fn text_cases_case_insensitive() {
         let a = song("Alpha", "X", "a/alpha.mp3", Some(1));
         let b = song("alpha", "Y", "b/alpha.mp3", Some(2));
-        assert_eq!(playlist_sort_compare(PlaylistSort::TitleAsc, &a, &b), Ordering::Equal);
-        assert_eq!(playlist_sort_compare(PlaylistSort::TitleDesc, &a, &b), Ordering::Equal);
+        assert_eq!(
+            playlist_sort_compare(PlaylistSort::TitleAsc, &a, &b),
+            Ordering::Equal
+        );
+        assert_eq!(
+            playlist_sort_compare(PlaylistSort::TitleDesc, &a, &b),
+            Ordering::Equal
+        );
     }
 
     #[test]
     fn title_fallback_to_name() {
         let a = song("", "X", "a/namae.mp3", None);
         let b = song("B", "Y", "b/b.mp3", None);
-        assert_eq!(playlist_sort_compare(PlaylistSort::TitleAsc, &a, &b), Ordering::Greater);
+        assert_eq!(
+            playlist_sort_compare(PlaylistSort::TitleAsc, &a, &b),
+            Ordering::Greater
+        );
     }
 
     #[test]
     fn name_uses_path_basename() {
         let a = song("T1", "X", "dir9/zeta.mp3", None);
         let b = song("T2", "Y", "dir1/alpha.mp3", None);
-        assert_eq!(playlist_sort_compare(PlaylistSort::NameAsc, &a, &b), Ordering::Greater);
+        assert_eq!(
+            playlist_sort_compare(PlaylistSort::NameAsc, &a, &b),
+            Ordering::Greater
+        );
     }
 
     #[test]
@@ -359,18 +402,36 @@ mod tests {
         let none = song("A", "", "a.mp3", None);
         let early = song("B", "", "b.mp3", Some(100));
         let late = song("C", "", "c.mp3", Some(200));
-        assert_eq!(playlist_sort_compare(PlaylistSort::AddedAtAsc, &none, &early), Ordering::Greater);
-        assert_eq!(playlist_sort_compare(PlaylistSort::AddedAtDesc, &none, &early), Ordering::Greater);
-        assert_eq!(playlist_sort_compare(PlaylistSort::AddedAtAsc, &none, &none), Ordering::Equal);
-        assert_eq!(playlist_sort_compare(PlaylistSort::AddedAtAsc, &early, &late), Ordering::Less);
-        assert_eq!(playlist_sort_compare(PlaylistSort::AddedAtDesc, &early, &late), Ordering::Greater);
+        assert_eq!(
+            playlist_sort_compare(PlaylistSort::AddedAtAsc, &none, &early),
+            Ordering::Greater
+        );
+        assert_eq!(
+            playlist_sort_compare(PlaylistSort::AddedAtDesc, &none, &early),
+            Ordering::Greater
+        );
+        assert_eq!(
+            playlist_sort_compare(PlaylistSort::AddedAtAsc, &none, &none),
+            Ordering::Equal
+        );
+        assert_eq!(
+            playlist_sort_compare(PlaylistSort::AddedAtAsc, &early, &late),
+            Ordering::Less
+        );
+        assert_eq!(
+            playlist_sort_compare(PlaylistSort::AddedAtDesc, &early, &late),
+            Ordering::Greater
+        );
     }
 
     #[test]
     fn custom_is_stable_noop() {
         let a = song("A", "", "a.mp3", None);
         let b = song("B", "", "b.mp3", None);
-        assert_eq!(playlist_sort_compare(PlaylistSort::Custom, &a, &b), Ordering::Equal);
+        assert_eq!(
+            playlist_sort_compare(PlaylistSort::Custom, &a, &b),
+            Ordering::Equal
+        );
         let songs = [b, a];
         assert_eq!(sort_indices(PlaylistSort::Custom, &songs), vec![0, 1]);
     }
@@ -379,8 +440,14 @@ mod tests {
     fn artist_sort_with_empty() {
         let a = song("T", "", "a.mp3", None);
         let b = song("T", "bb", "b.mp3", None);
-        assert_eq!(playlist_sort_compare(PlaylistSort::ArtistAsc, &a, &b), Ordering::Less);
-        assert_eq!(playlist_sort_compare(PlaylistSort::ArtistDesc, &a, &b), Ordering::Greater);
+        assert_eq!(
+            playlist_sort_compare(PlaylistSort::ArtistAsc, &a, &b),
+            Ordering::Less
+        );
+        assert_eq!(
+            playlist_sort_compare(PlaylistSort::ArtistDesc, &a, &b),
+            Ordering::Greater
+        );
     }
 
     #[test]

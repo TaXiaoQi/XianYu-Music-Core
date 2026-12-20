@@ -2,6 +2,7 @@
 
 use super::build_structured_lyrics_payload;
 use super::codec::decode_lyrics_file_bytes;
+use crate::error::CoreError;
 use crate::music::tags::{
     extract_embedded_lyrics, extract_embedded_lyrics_match, read_tagged_file_from_path,
 };
@@ -69,7 +70,7 @@ fn read_sidecar_lrc_with_path(path_obj: &Path) -> Option<(String, PathBuf)> {
     None
 }
 
-fn get_sidecar_lrc_path(path_obj: &Path) -> Result<PathBuf, String> {
+fn get_sidecar_lrc_path(path_obj: &Path) -> Result<PathBuf, CoreError> {
     let stem = path_obj
         .file_stem()
         .ok_or_else(|| "Invalid song path".to_string())?
@@ -95,12 +96,11 @@ fn write_sidecar_lyrics(
     path_obj: &Path,
     source_path: Option<String>,
     lyrics: String,
-) -> Result<String, String> {
-    let lrc_path = source_path
-        .filter(|path| !path.trim().is_empty())
-        .map(PathBuf::from)
-        .map(Ok)
-        .unwrap_or_else(|| get_sidecar_lrc_path(path_obj))?;
+) -> Result<String, CoreError> {
+    let lrc_path = match source_path.filter(|path| !path.trim().is_empty()) {
+        Some(path) => crate::security::path_validator::validate_path(&path, None)?,
+        None => get_sidecar_lrc_path(path_obj)?,
+    };
 
     fs::write(&lrc_path, lyrics).map_err(|e| e.to_string())?;
 
@@ -131,7 +131,7 @@ fn write_tag_item(tag: &mut Tag, key: ItemKey, description: String, lyrics: Stri
     }
 }
 
-fn write_embedded_lyrics(path_obj: &Path, lyrics: String) -> Result<String, String> {
+fn write_embedded_lyrics(path_obj: &Path, lyrics: String) -> Result<String, CoreError> {
     crate::music::tags::edit_tags(path_obj, |tagged_file| {
         let current_lyrics = extract_embedded_lyrics_match(tagged_file);
         let tag_type = current_lyrics
@@ -224,7 +224,7 @@ async fn read_remote_song_lyrics_raw(ctx: RemoteLyricsCtx) -> String {
 pub async fn get_song_lyrics(
     path: String,
     conn: Arc<Mutex<rusqlite::Connection>>,
-) -> Result<String, String> {
+) -> Result<String, CoreError> {
     if !is_remote_uri(&path) {
         return Ok(read_song_lyrics_raw(&path));
     }
@@ -239,7 +239,7 @@ pub async fn get_song_lyrics(
 }
 
 /// 读取用户主动选择的 LRC 文件。只允许歌词扩展名，并限制大小以避免误选大文件。
-pub fn read_lyrics_file(path: String) -> Result<String, String> {
+pub fn read_lyrics_file(path: String) -> Result<String, CoreError> {
     const MAX_LYRICS_FILE_SIZE: u64 = 2 * 1024 * 1024;
     let path_obj = Path::new(&path);
     let is_lrc = path_obj
@@ -247,15 +247,15 @@ pub fn read_lyrics_file(path: String) -> Result<String, String> {
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| extension.eq_ignore_ascii_case("lrc"));
     if !is_lrc {
-        return Err("请选择 .lrc 歌词文件".to_string());
+        return Err(CoreError::from("请选择 .lrc 歌词文件".to_string()));
     }
 
     let metadata = fs::metadata(path_obj).map_err(|error| error.to_string())?;
     if !metadata.is_file() {
-        return Err("所选路径不是文件".to_string());
+        return Err(CoreError::from("所选路径不是文件".to_string()));
     }
     if metadata.len() > MAX_LYRICS_FILE_SIZE {
-        return Err("LRC 文件不能超过 2 MB".to_string());
+        return Err(CoreError::from("LRC 文件不能超过 2 MB".to_string()));
     }
 
     let bytes = fs::read(path_obj).map_err(|error| error.to_string())?;
@@ -265,13 +265,15 @@ pub fn read_lyrics_file(path: String) -> Result<String, String> {
 pub async fn get_song_lyrics_payload(
     path: String,
     conn: Arc<Mutex<rusqlite::Connection>>,
-) -> Result<String, String> {
+) -> Result<String, CoreError> {
     let raw = get_song_lyrics(path, conn).await?;
     let payload = build_structured_lyrics_payload(raw);
-    serde_json::to_string(&payload).map_err(|e| e.to_string())
+    serde_json::to_string(&payload)
+        .map_err(|e| e.to_string())
+        .map_err(CoreError::from)
 }
 
-pub async fn get_song_lyrics_for_edit(path: String) -> Result<String, String> {
+pub async fn get_song_lyrics_for_edit(path: String) -> Result<String, CoreError> {
     if let Ok(tagged_file) = read_tagged_file_from_path(Path::new(&path)) {
         if let Some(lyrics) = extract_embedded_lyrics(&tagged_file) {
             let result = SongLyricsForEdit {
@@ -279,7 +281,9 @@ pub async fn get_song_lyrics_for_edit(path: String) -> Result<String, String> {
                 source: LyricsStorageSource::Embedded,
                 source_path: None,
             };
-            return serde_json::to_string(&result).map_err(|e| e.to_string());
+            return serde_json::to_string(&result)
+                .map_err(|e| e.to_string())
+                .map_err(CoreError::from);
         }
     }
 
@@ -290,7 +294,9 @@ pub async fn get_song_lyrics_for_edit(path: String) -> Result<String, String> {
             source: LyricsStorageSource::Sidecar,
             source_path: Some(normalize_path(&lrc_path.to_string_lossy())),
         };
-        return serde_json::to_string(&result).map_err(|e| e.to_string());
+        return serde_json::to_string(&result)
+            .map_err(|e| e.to_string())
+            .map_err(CoreError::from);
     }
 
     let result = SongLyricsForEdit {
@@ -298,7 +304,9 @@ pub async fn get_song_lyrics_for_edit(path: String) -> Result<String, String> {
         source: LyricsStorageSource::Empty,
         source_path: None,
     };
-    serde_json::to_string(&result).map_err(|e| e.to_string())
+    serde_json::to_string(&result)
+        .map_err(|e| e.to_string())
+        .map_err(CoreError::from)
 }
 
 pub async fn save_song_lyrics(
@@ -306,10 +314,10 @@ pub async fn save_song_lyrics(
     lyrics: String,
     source: LyricsStorageSource,
     source_path: Option<String>,
-) -> Result<String, String> {
+) -> Result<String, CoreError> {
     let path_obj = Path::new(&path);
     if !path_obj.exists() {
-        return Err("Song file does not exist".to_string());
+        return Err(CoreError::from("Song file does not exist".to_string()));
     }
 
     let result = match source {
@@ -331,7 +339,9 @@ pub async fn save_song_lyrics(
         }
     };
 
-    serde_json::to_string(&result).map_err(|e| e.to_string())
+    serde_json::to_string(&result)
+        .map_err(|e| e.to_string())
+        .map_err(CoreError::from)
 }
 
 #[cfg(test)]

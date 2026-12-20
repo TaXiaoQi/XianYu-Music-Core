@@ -7,6 +7,7 @@
 
 //! 拆分说明：重命名见 rename，文件名构建见 download_filename，下载编排见 download，
 //! QMC 解密见 qmc_decrypt，其余 IO 见 misc_io。
+use crate::error::CoreError;
 
 pub use crate::music::tags::{
     extract_text_metadata, read_tagged_file_from_path, read_tagged_file_from_path_for_scan,
@@ -41,7 +42,7 @@ pub fn refresh_folder_songs(
     minimum_duration_seconds: Option<u32>,
     minimum_file_size_bytes: Option<u64>,
     cover_cache_dir: Option<PathBuf>,
-) -> Result<Vec<crate::music::types::Song>, String> {
+) -> Result<Vec<crate::music::types::Song>, CoreError> {
     let validated = path_validator::validate_path(&folder_path, None)?;
     let folder_path = validated.to_string_lossy().to_string();
     crate::music::scanner::scan_single_directory_internal(

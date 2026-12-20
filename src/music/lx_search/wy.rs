@@ -1,9 +1,10 @@
 //! 网易云（wy）音源搜索。
 
 use super::*;
+use crate::error::CoreError;
 use std::collections::HashMap;
 
-pub async fn search_wy(keyword: &str, limit: u32) -> Result<Vec<LxSearchItem>, String> {
+pub async fn search_wy(keyword: &str, limit: u32) -> Result<Vec<LxSearchItem>, CoreError> {
     if limit <= super::SEARCH_PAGE_SIZE {
         return search_wy_page(keyword, 1, limit).await;
     }
@@ -13,7 +14,11 @@ pub async fn search_wy(keyword: &str, limit: u32) -> Result<Vec<LxSearchItem>, S
     .await
 }
 
-async fn search_wy_page(keyword: &str, page: u32, limit: u32) -> Result<Vec<LxSearchItem>, String> {
+async fn search_wy_page(
+    keyword: &str,
+    page: u32,
+    limit: u32,
+) -> Result<Vec<LxSearchItem>, CoreError> {
     let offset = (page - 1) * limit;
     let encoded = urlencoding::encode(keyword);
 
@@ -47,7 +52,7 @@ async fn search_wy_page(keyword: &str, page: u32, limit: u32) -> Result<Vec<LxSe
                 Ok(r) => {
                     last_err = format!("WY search: code != 200 ({:?})", r.get("code"));
                 }
-                Err(e) => last_err = e,
+                Err(e) => last_err = String::from(e),
             }
         }
         if result.is_some() {

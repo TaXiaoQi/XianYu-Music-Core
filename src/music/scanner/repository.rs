@@ -3,6 +3,7 @@ use super::{
     serialize_string_list, u64_opt_to_i64_saturated, u64_to_i64_saturated, DB_PROGRESS_BATCH,
     UNKNOWN_ARTIST,
 };
+use crate::error::CoreError;
 use crate::music::types::Song;
 use rusqlite::{params, params_from_iter};
 use std::collections::HashMap;
@@ -21,7 +22,7 @@ fn ensure_artist_id(
     conn: &rusqlite::Transaction<'_>,
     artist_cache: &mut HashMap<String, i64>,
     artist_name: &str,
-) -> Result<i64, String> {
+) -> Result<i64, CoreError> {
     let cache_key = artist_name.to_lowercase();
     if let Some(artist_id) = artist_cache.get(&cache_key) {
         return Ok(*artist_id);
@@ -49,7 +50,7 @@ fn ensure_artist_id(
 fn load_song_ids_by_paths(
     conn: &rusqlite::Transaction<'_>,
     paths: &[String],
-) -> Result<HashMap<String, i64>, String> {
+) -> Result<HashMap<String, i64>, CoreError> {
     if paths.is_empty() {
         return Ok(HashMap::new());
     }
@@ -77,8 +78,7 @@ fn sync_song_artists_batch(
     song_ids: &HashMap<String, i64>,
     artist_cache: &mut HashMap<String, i64>,
     skip_delete: bool,
-) -> Result<(), String> {
-    // 实现
+) -> Result<(), CoreError> {
     if songs.is_empty() || song_ids.is_empty() {
         return Ok(());
     }
@@ -146,8 +146,7 @@ fn apply_insert_batch(
     songs: &[Song],
     artist_cache: &mut HashMap<String, i64>,
     skip_delete: bool,
-) -> Result<(), String> {
-    // 实现
+) -> Result<(), CoreError> {
     if songs.is_empty() {
         return Ok(());
     }
@@ -269,8 +268,7 @@ fn apply_update_batch(
     conn: &mut rusqlite::Connection,
     songs: &[Song],
     artist_cache: &mut HashMap<String, i64>,
-) -> Result<(), String> {
-    // 实现
+) -> Result<(), CoreError> {
     if songs.is_empty() {
         return Ok(());
     }
@@ -354,10 +352,12 @@ fn apply_update_batch(
         sync_song_artists_batch(&tx, songs, &song_ids, artist_cache, false)?;
     }
 
-    tx.commit().map_err(|error| error.to_string())
+    tx.commit()
+        .map_err(|error| error.to_string())
+        .map_err(CoreError::from)
 }
 
-fn apply_delete_batch(conn: &mut rusqlite::Connection, paths: &[String]) -> Result<(), String> {
+fn apply_delete_batch(conn: &mut rusqlite::Connection, paths: &[String]) -> Result<(), CoreError> {
     if paths.is_empty() {
         return Ok(());
     }
@@ -375,7 +375,9 @@ fn apply_delete_batch(conn: &mut rusqlite::Connection, paths: &[String]) -> Resu
         }
     }
 
-    tx.commit().map_err(|error| error.to_string())
+    tx.commit()
+        .map_err(|error| error.to_string())
+        .map_err(CoreError::from)
 }
 
 fn cleanup_unused_artists(conn: &mut rusqlite::Connection) {
@@ -394,8 +396,7 @@ pub fn apply_scan_changes(
     to_update: &[Song],
     to_delete: &[String],
     reporter: Option<&ScanProgressReporter>,
-) -> Result<(), String> {
-    // 实现
+) -> Result<(), CoreError> {
     if to_add.is_empty() && to_update.is_empty() && to_delete.is_empty() {
         if let Some(reporter) = reporter {
             reporter.emit_writing(0, 0);
@@ -458,7 +459,7 @@ pub fn mark_scan_exclusions(
     conn: &mut rusqlite::Connection,
     to_include: &[String],
     to_exclude: &[String],
-) -> Result<(), String> {
+) -> Result<(), CoreError> {
     if to_include.is_empty() && to_exclude.is_empty() {
         return Ok(());
     }
@@ -477,5 +478,7 @@ pub fn mark_scan_exclusions(
                 .map_err(|error| format!("include failed for '{}': {}", path, error))?;
         }
     }
-    tx.commit().map_err(|error| error.to_string())
+    tx.commit()
+        .map_err(|error| error.to_string())
+        .map_err(CoreError::from)
 }

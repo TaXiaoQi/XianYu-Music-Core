@@ -1,6 +1,7 @@
 //! QMC 加密文件解密：ekey 提取、就地解密与独立解密命令。
 
 use super::*;
+use crate::error::CoreError;
 
 /// 从文件尾部提取 QMC ekey（QTag/V1 footer 格式）。
 pub fn try_extract_ekey_from_file(path: &Path) -> Option<String> {
@@ -22,7 +23,7 @@ pub fn try_extract_ekey_from_file(path: &Path) -> Option<String> {
 }
 
 /// 原地解密 QMC 加密文件：读取加密内容，逐块解密，覆盖写回。
-pub fn decrypt_qmc_file_inplace(path: &Path, ekey: &str) -> Result<u64, String> {
+pub fn decrypt_qmc_file_inplace(path: &Path, ekey: &str) -> Result<u64, CoreError> {
     let crypto = crate::player::qmc2::QmcCrypto::from_ekey(ekey)
         .map_err(|e| format!("ekey 解析失败: {e}"))?;
     decrypt_with_crypto_inplace(path, &crypto)
@@ -32,7 +33,7 @@ pub fn decrypt_qmc_file_inplace(path: &Path, ekey: &str) -> Result<u64, String> 
 pub fn decrypt_with_crypto_inplace(
     path: &Path,
     crypto: &crate::player::qmc2::QmcCrypto,
-) -> Result<u64, String> {
+) -> Result<u64, CoreError> {
     use std::io::{Read, Write};
 
     let file_size = fs::metadata(path)
@@ -77,7 +78,7 @@ pub fn decrypt_with_crypto_inplace(
 }
 
 /// 读取文件头部（最多 16 字节）。
-pub fn read_file_header(path: &Path) -> Result<Vec<u8>, String> {
+pub fn read_file_header(path: &Path) -> Result<Vec<u8>, CoreError> {
     use std::io::Read;
     let mut file = fs::File::open(path).map_err(|e| format!("打开文件失败: {e}"))?;
     let mut header = vec![0u8; 16];
@@ -108,7 +109,7 @@ pub fn is_qmc1_extension(path: &Path) -> bool {
 }
 
 /// 解密后按真实音频格式修正文件扩展名（如 .qmcflac → .flac），返回新路径。
-pub fn rename_to_audio_extension(path: &Path) -> Result<Option<PathBuf>, String> {
+pub fn rename_to_audio_extension(path: &Path) -> Result<Option<PathBuf>, CoreError> {
     let header = read_file_header(path)?;
     let Some(real_ext) = crate::player::qmc2::detect_audio_extension(&header) else {
         return Ok(None);
@@ -145,12 +146,11 @@ pub fn rename_to_audio_extension(path: &Path) -> Result<Option<PathBuf>, String>
 pub fn decrypt_qmc_file_standalone(
     file_path: String,
     ekey: Option<String>,
-) -> Result<String, String> {
-    // 实现
+) -> Result<String, CoreError> {
     let path = path_validator::validate_path(&file_path, None)?;
 
     if !path.is_file() {
-        return Err(format!("文件不存在: {}", path.display()));
+        return Err(CoreError::from(format!("文件不存在: {}", path.display())));
     }
 
     let actual_ekey = if let Some(ref ek) = ekey {
@@ -179,14 +179,16 @@ pub fn decrypt_qmc_file_standalone(
                 let header = read_file_header(&path).unwrap_or_default();
                 if crate::player::qmc2::detect_audio_extension(&header).is_none() {
                     let _ = fs::rename(&backup, &path);
-                    return Err("解密结果不是有效音频（该文件可能不是 QMC1 格式）".to_string());
+                    return Err(CoreError::from(
+                        "解密结果不是有效音频（该文件可能不是 QMC1 格式）".to_string(),
+                    ));
                 }
                 let _ = fs::remove_file(&backup);
                 (Ok(0), "QMC1")
             }
             Err(e) => {
                 let _ = fs::rename(&backup, &path);
-                return Err(format!("QMC1 解密失败: {e}"));
+                return Err(CoreError::from(format!("QMC1 解密失败: {e}")));
             }
         }
     } else {
@@ -210,16 +212,16 @@ pub fn decrypt_qmc_file_standalone(
             })
             .to_string())
         }
-        Err(e) => Err(format!("{crypto_name} 解密失败: {e}")),
+        Err(e) => Err(CoreError::from(format!("{crypto_name} 解密失败: {e}"))),
     }
 }
 
 /// 原地解密 QMC2 加密文件（用于缓存复用路径）。无 ekey 且无 footer 时返回 false。
-pub fn decrypt_qmc_file(file_path: String, ekey: Option<String>) -> Result<bool, String> {
+pub fn decrypt_qmc_file(file_path: String, ekey: Option<String>) -> Result<bool, CoreError> {
     let path = path_validator::validate_path(&file_path, None)?;
 
     if !path.is_file() {
-        return Err(format!("文件不存在: {}", path.display()));
+        return Err(CoreError::from(format!("文件不存在: {}", path.display())));
     }
 
     let actual_ekey = if let Some(ref ek) = ekey {
@@ -235,7 +237,7 @@ pub fn decrypt_qmc_file(file_path: String, ekey: Option<String>) -> Result<bool,
     if let Some(ek) = actual_ekey {
         match decrypt_qmc_file_inplace(&path, &ek) {
             Ok(_) => Ok(true),
-            Err(e) => Err(format!("QMC2 解密失败: {e}")),
+            Err(e) => Err(CoreError::from(format!("QMC2 解密失败: {e}"))),
         }
     } else {
         Ok(false)

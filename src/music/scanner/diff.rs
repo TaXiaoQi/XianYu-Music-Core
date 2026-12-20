@@ -1,21 +1,17 @@
 use super::super::utils::{descendant_prefixes, is_cue_file_extension, normalize_path};
 use super::parser::{
-    // 实现
-    build_cue_track_song,
-    enrich_album_groups,
-    parse_song_from_file,
-    preferred_parse_workers,
-    song_identity_missing,
-    song_metadata_incomplete,
+    build_cue_track_song, enrich_album_groups, parse_song_from_file, preferred_parse_workers,
+    song_identity_missing, song_metadata_incomplete,
 };
 use super::{
     clamp_i64_to_u32, deserialize_string_list, i64_to_bool, i64_to_u64_opt, i64_to_u8_opt,
     ScanOptions,
 };
+use crate::error::CoreError;
 use crate::music::cue;
 use crate::music::scanner::progress::ScanProgressReporter;
 use crate::music::types::Song;
-use rayon::prelude::*; // 实现
+use rayon::prelude::*;
 use rusqlite::params;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -72,15 +68,15 @@ struct ParsedTaskResult {
 fn song_meets_duration_threshold(song: &Song, options: &ScanOptions) -> bool {
     let duration_ok =
         options.minimum_duration_seconds == 0 || song.duration >= options.minimum_duration_seconds;
-    let size_ok = options.minimum_file_size_bytes == 0
-        || song.file_size >= options.minimum_file_size_bytes;
+    let size_ok =
+        options.minimum_file_size_bytes == 0 || song.file_size >= options.minimum_file_size_bytes;
     duration_ok && size_ok
 }
 
 pub(super) fn load_db_snapshot_for_folder(
     conn: &rusqlite::Connection,
     normalized_folder: &str,
-) -> Result<HashMap<String, DbSongSnapshot>, String> {
+) -> Result<HashMap<String, DbSongSnapshot>, CoreError> {
     let (prefix_forward, prefix_back) = descendant_prefixes(normalized_folder);
     let mut snapshot = HashMap::new();
 
@@ -92,8 +88,7 @@ pub(super) fn load_db_snapshot_for_folder(
                 OR substr(path, 1, length(?2)) = ?2 
                 OR substr(path, 1, length(?3)) = ?3", 
         )
-        .map_err(|error| error.to_string())?; // 实现
-
+        .map_err(|error| error.to_string())?;
     let rows = stmt
         .query_map(
             params![normalized_folder, prefix_forward, prefix_back],
@@ -221,7 +216,7 @@ fn collect_disk_candidates(
         });
 
         if let Some(reporter) = reporter {
-            if discovered == 1 || discovered % 200 == 0 {
+            if discovered == 1 || discovered.is_multiple_of(200) {
                 reporter.emit_collecting(
                     discovered,
                     0,
@@ -260,7 +255,7 @@ fn collect_disk_candidates(
             .map(|duration| duration.as_secs() as i64);
         let cue_file_size = entry.metadata().map(|m| m.len() as i64).unwrap_or(0);
 
-        let cue_path_str = normalize_path(&path.to_string_lossy().to_string());
+        let cue_path_str = normalize_path(path.to_string_lossy().as_ref());
 
         if let Ok(sheet) = cue::parse_cue_file(path) {
             let resolved = normalize_path(&sheet.resolved_audio_path.to_string_lossy());
@@ -305,7 +300,7 @@ fn parse_tasks_in_parallel(
     tasks: Vec<ParseTask>,
     reporter: Option<ScanProgressReporter>,
     _options: &ScanOptions,
-) -> Result<Vec<ParsedTaskResult>, String> {
+) -> Result<Vec<ParsedTaskResult>, CoreError> {
     if tasks.is_empty() {
         return Ok(Vec::new());
     }
@@ -435,7 +430,7 @@ pub(super) fn collect_scan_diff(
     mut db_snapshot: HashMap<String, DbSongSnapshot>,
     reporter: Option<&ScanProgressReporter>,
     options: &ScanOptions,
-) -> Result<ScanDiff, String> {
+) -> Result<ScanDiff, CoreError> {
     let disk = collect_disk_candidates(normalized_folder, reporter, options);
     let candidates = disk.candidates;
     let has_disk_songs = !candidates.is_empty();
@@ -524,7 +519,7 @@ pub(super) fn collect_scan_diff(
     }
 
     // 其余旧记录：只有确认文件已不存在（ENOENT）才删除。
-    for (path, _) in db_snapshot.iter() {
+    for path in db_snapshot.keys() {
         if is_confirmed_missing_on_disk(path) {
             to_delete.push(path.clone());
         }

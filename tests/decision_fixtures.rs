@@ -16,10 +16,8 @@ use serde_json::{json, Value};
 use std::cmp::Ordering;
 use std::fs;
 use std::path::{Path, PathBuf};
-use xianyu_core::music::mv_id::{extract_mv_id, has_mv_identity_hint, MV_ID_KEYS};
-use xianyu_core::music::playlist_sort::{
-    file_base_name, sort_indices, PlaylistSort, SortSong,
-};
+use xianyu_core::music::mv_id::{extract_mv_id, MV_ID_KEYS};
+use xianyu_core::music::playlist_sort::{file_base_name, sort_indices, PlaylistSort, SortSong};
 use xianyu_core::plugins::update_guard::{
     namesake_match, should_replace, PluginFormat, PluginGuardMeta, ReplaceAction,
 };
@@ -28,7 +26,9 @@ use xianyu_core::sync::trigger_policy::{sections_for_change, DirtySection, DIRTY
 const REGENERATE_ENV: &str = "UPDATE_FIXTURES";
 
 fn fixtures_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures")
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
 }
 
 fn write_if_requested(path: &Path, value: &Value) {
@@ -73,7 +73,13 @@ fn songs_from_json(v: &Value) -> Vec<(String, SortSong<'static>)> {
             let added = s["added_at_ms"].as_i64();
             (
                 s["id"].as_str().unwrap().to_string(),
-                SortSong { title, name, artist, path, added_at_ms: added },
+                SortSong {
+                    title,
+                    name,
+                    artist,
+                    path,
+                    added_at_ms: added,
+                },
             )
         })
         .collect()
@@ -107,10 +113,11 @@ fn build_playlist_sort_fixture() -> Value {
     let vectors: Vec<Value> = modes
         .iter()
         .map(|m| {
-            let order: Vec<String> = sort_indices(*m, &songs.iter().map(|(_, s)| *s).collect::<Vec<_>>())
-                .into_iter()
-                .map(|i| songs[i].0.clone())
-                .collect();
+            let order: Vec<String> =
+                sort_indices(*m, &songs.iter().map(|(_, s)| *s).collect::<Vec<_>>())
+                    .into_iter()
+                    .map(|i| songs[i].0.clone())
+                    .collect();
             json!({
                 "mode": m.pref_name(),
                 "desktop_mode": m.desktop_mode(),
@@ -148,11 +155,13 @@ fn build_playlist_sort_fixture() -> Value {
         { "id": "c2", "title": "从",   "name": "cong.mp3", "artist": "", "path": "c/cong.mp3", "added_at_ms": 2 }
     ]);
     let locale_songs = songs_from_json(&locale_songs_json);
-    let codepoint_asc: Vec<String> =
-        sort_indices(PlaylistSort::TitleAsc, &locale_songs.iter().map(|(_, s)| *s).collect::<Vec<_>>())
-            .into_iter()
-            .map(|i| locale_songs[i].0.clone())
-            .collect();
+    let codepoint_asc: Vec<String> = sort_indices(
+        PlaylistSort::TitleAsc,
+        &locale_songs.iter().map(|(_, s)| *s).collect::<Vec<_>>(),
+    )
+    .into_iter()
+    .map(|i| locale_songs[i].0.clone())
+    .collect();
     let locale_divergence = json!({
         "songs": locale_songs_json,
         "mode": "titleAsc",
@@ -205,31 +214,76 @@ fn build_plugin_update_guard_fixture() -> Value {
 
     // 护栏分支向量：期望值现场由 Core 算出（语义漂移即失败）。
     let cases: Vec<(Option<PluginGuardMeta>, PluginGuardMeta, bool, &'static str)> = vec![
-        (None, leak_meta("id-new", "A", PluginFormat::MusicFree, "1.0.0"), false, "install"),
-        (Some(leak_meta("id-1", "A", PluginFormat::MusicFree, "1.3.0")),
-         leak_meta("id-1", "A", PluginFormat::MusicFree, "0.9.0"), false, "silent_update"),
-        (Some(leak_meta("old", "A", PluginFormat::MusicFree, "1.3.0")),
-         leak_meta("new", "A", PluginFormat::MusicFree, "1.0.7"), false, "reject"),
-        (Some(leak_meta("old", "A", PluginFormat::MusicFree, "1.3.0")),
-         leak_meta("new", "A", PluginFormat::MusicFree, "1.3.0"), false, "reject"),
-        (Some(leak_meta("old", "A", PluginFormat::MusicFree, "1.3.0")),
-         leak_meta("new", "A", PluginFormat::MusicFree, "1.4.0"), false, "replace_with_migration"),
+        (
+            None,
+            leak_meta("id-new", "A", PluginFormat::MusicFree, "1.0.0"),
+            false,
+            "install",
+        ),
+        (
+            Some(leak_meta("id-1", "A", PluginFormat::MusicFree, "1.3.0")),
+            leak_meta("id-1", "A", PluginFormat::MusicFree, "0.9.0"),
+            false,
+            "silent_update",
+        ),
+        (
+            Some(leak_meta("old", "A", PluginFormat::MusicFree, "1.3.0")),
+            leak_meta("new", "A", PluginFormat::MusicFree, "1.0.7"),
+            false,
+            "reject",
+        ),
+        (
+            Some(leak_meta("old", "A", PluginFormat::MusicFree, "1.3.0")),
+            leak_meta("new", "A", PluginFormat::MusicFree, "1.3.0"),
+            false,
+            "reject",
+        ),
+        (
+            Some(leak_meta("old", "A", PluginFormat::MusicFree, "1.3.0")),
+            leak_meta("new", "A", PluginFormat::MusicFree, "1.4.0"),
+            false,
+            "replace_with_migration",
+        ),
         // 跨格式迁移（mf → baka v2 版本重置）豁免版本比较
-        (Some(leak_meta("old", "A", PluginFormat::MusicFree, "1.3.0")),
-         leak_meta("new", "A", PluginFormat::Baka, "1.0.0"), false, "replace_with_migration"),
+        (
+            Some(leak_meta("old", "A", PluginFormat::MusicFree, "1.3.0")),
+            leak_meta("new", "A", PluginFormat::Baka, "1.0.0"),
+            false,
+            "replace_with_migration",
+        ),
         // 版本空串归一为 "0"
-        (Some(leak_meta("old", "A", PluginFormat::MusicFree, "")),
-         leak_meta("new", "A", PluginFormat::MusicFree, ""), false, "reject"),
-        (Some(leak_meta("old", "A", PluginFormat::MusicFree, "")),
-         leak_meta("new", "A", PluginFormat::MusicFree, "0.1"), false, "replace_with_migration"),
+        (
+            Some(leak_meta("old", "A", PluginFormat::MusicFree, "")),
+            leak_meta("new", "A", PluginFormat::MusicFree, ""),
+            false,
+            "reject",
+        ),
+        (
+            Some(leak_meta("old", "A", PluginFormat::MusicFree, "")),
+            leak_meta("new", "A", PluginFormat::MusicFree, "0.1"),
+            false,
+            "replace_with_migration",
+        ),
         // skip_version_check 豁免
-        (Some(leak_meta("old", "A", PluginFormat::MusicFree, "9.9.9")),
-         leak_meta("new", "A", PluginFormat::MusicFree, "0.0.1"), true, "replace_with_migration"),
-        (Some(leak_meta("old", "A", PluginFormat::MusicFree, "9.9.9")),
-         leak_meta("old", "A", PluginFormat::MusicFree, "0.0.1"), true, "silent_update"),
+        (
+            Some(leak_meta("old", "A", PluginFormat::MusicFree, "9.9.9")),
+            leak_meta("new", "A", PluginFormat::MusicFree, "0.0.1"),
+            true,
+            "replace_with_migration",
+        ),
+        (
+            Some(leak_meta("old", "A", PluginFormat::MusicFree, "9.9.9")),
+            leak_meta("old", "A", PluginFormat::MusicFree, "0.0.1"),
+            true,
+            "silent_update",
+        ),
         // 大小写格式差异不影响同格式判定
-        (Some(leak_meta("old", "A", PluginFormat::Lx, "2.0")),
-         leak_meta("new", "A", PluginFormat::Lx, "2.1"), false, "replace_with_migration"),
+        (
+            Some(leak_meta("old", "A", PluginFormat::Lx, "2.0")),
+            leak_meta("new", "A", PluginFormat::Lx, "2.1"),
+            false,
+            "replace_with_migration",
+        ),
     ];
 
     let vectors: Vec<Value> = cases
@@ -408,7 +462,11 @@ fn playlist_sort_fixture_matches_core() {
     let built = build_playlist_sort_fixture();
     let path = fixtures_dir().join("playlist_sort_vectors.json");
     write_if_requested(&path, &built);
-    assert_eq!(load_fixture(&path), built, "playlist_sort_vectors.json 与 Core 实现漂移");
+    assert_eq!(
+        load_fixture(&path),
+        built,
+        "playlist_sort_vectors.json 与 Core 实现漂移"
+    );
 }
 
 #[test]
@@ -416,7 +474,11 @@ fn plugin_update_guard_fixture_matches_core() {
     let built = build_plugin_update_guard_fixture();
     let path = fixtures_dir().join("plugin_update_guard.json");
     write_if_requested(&path, &built);
-    assert_eq!(load_fixture(&path), built, "plugin_update_guard.json 与 Core 实现漂移");
+    assert_eq!(
+        load_fixture(&path),
+        built,
+        "plugin_update_guard.json 与 Core 实现漂移"
+    );
 }
 
 #[test]
@@ -424,7 +486,11 @@ fn mv_id_fixture_matches_core() {
     let built = build_mv_id_fixture();
     let path = fixtures_dir().join("mv_id_vectors.json");
     write_if_requested(&path, &built);
-    assert_eq!(load_fixture(&path), built, "mv_id_vectors.json 与 Core 实现漂移");
+    assert_eq!(
+        load_fixture(&path),
+        built,
+        "mv_id_vectors.json 与 Core 实现漂移"
+    );
 }
 
 #[test]
@@ -432,7 +498,11 @@ fn sync_trigger_fixture_matches_core() {
     let built = build_sync_trigger_fixture();
     let path = fixtures_dir().join("sync_trigger_vectors.json");
     write_if_requested(&path, &built);
-    assert_eq!(load_fixture(&path), built, "sync_trigger_vectors.json 与 Core 实现漂移");
+    assert_eq!(
+        load_fixture(&path),
+        built,
+        "sync_trigger_vectors.json 与 Core 实现漂移"
+    );
 }
 
 // 复算抽查：向量值与 Core 函数直接一致（防 fixture 生成器自身漂移）
@@ -444,7 +514,12 @@ fn mv_id_vectors_selfcheck() {
         let want_key: Option<&str> = v["expected_hit_key"].as_str();
         let want_hint = v["expected_hint"].as_bool().unwrap();
         assert_eq!(got.is_some(), want_hint, "hint {}", v["song"]);
-        assert_eq!(got.as_ref().map(|(_, k, _)| *k), want_key, "key {}", v["song"]);
+        assert_eq!(
+            got.as_ref().map(|(_, k, _)| *k),
+            want_key,
+            "key {}",
+            v["song"]
+        );
         if let (Some((_, _, val)), Some(want_val)) = (&got, v["expected_hit_value"].as_str()) {
             assert_eq!(val, want_val, "value {}", v["song"]);
         }

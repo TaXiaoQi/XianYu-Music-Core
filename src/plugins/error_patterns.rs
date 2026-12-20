@@ -143,9 +143,11 @@ pub fn matches_any_pattern(msg: &str, patterns: &[String]) -> bool {
     if patterns.is_empty() {
         return false;
     }
-    patterns
-        .iter()
-        .any(|p| Regex::new(&format!("(?i){p}")).map(|re| re.is_match(msg)).unwrap_or(false))
+    patterns.iter().any(|p| {
+        Regex::new(&format!("(?i){p}"))
+            .map(|re| re.is_match(msg))
+            .unwrap_or(false)
+    })
 }
 
 #[cfg(test)]
@@ -182,7 +184,7 @@ mod tests {
         // 平台级子集。
         assert!(is_platform_banned("未开放平台，请升级卡密"));
         assert!(!is_platform_banned("不支持 320k 音质")); // 音质级 ≠ 平台级
-        // 档位级兜底（Watch :914）。
+                                                          // 档位级兜底（Watch :914）。
         assert!(is_quality_banned("无此音质: hires"));
         assert!(!is_quality_banned("不支持该平台"));
     }

@@ -1,3 +1,4 @@
+use crate::error::CoreError;
 // 歌单导入酷我平台实现：自前端 playlistImportKw.ts 移植（内置主链路）。
 // 对齐 getListDetailKw / parseKwSong（playlistImportKw.ts）与
 // getKwListId / kwRegex1/2（playlistImportBase.ts）；
@@ -49,7 +50,7 @@ fn get_kw_list_id(raw_id: &str) -> Option<String> {
 
 // ==================== 主流程（对齐 playlistImportKw.ts getListDetailKw） ====================
 
-pub(super) async fn get_list_detail_kw(raw_id: &str) -> Result<PlaylistImportResult, String> {
+pub(super) async fn get_list_detail_kw(raw_id: &str) -> Result<PlaylistImportResult, CoreError> {
     // TS：const id = getKwListId(rawId); if (!id) return 空结果
     let id = match get_kw_list_id(raw_id) {
         Some(id) if !id.is_empty() => id,
@@ -76,7 +77,10 @@ pub(super) async fn get_list_detail_kw(raw_id: &str) -> Result<PlaylistImportRes
             .get("result")
             .map(json_value_display)
             .unwrap_or_else(|| "unknown".to_string());
-        return Err(format!("酷我歌单获取失败: result={}", shown));
+        return Err(CoreError::from(format!(
+            "酷我歌单获取失败: result={}",
+            shown
+        )));
     }
 
     // TS：const musiclist = body.musiclist || []

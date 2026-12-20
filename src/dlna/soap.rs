@@ -1,5 +1,6 @@
 //! SOAP 1.1（UPnP 控制协议层；双端同步一份代码，勿在本端私自改动）。
 
+use crate::error::CoreError;
 /// 构造 SOAP 1.1 请求 envelope。
 pub fn envelope(service: &str, action: &str, inner_args: &str) -> String {
     format!(
@@ -15,7 +16,7 @@ pub async fn soap_call(
     service: &str,
     action: &str,
     inner_args: &str,
-) -> Result<String, String> {
+) -> Result<String, CoreError> {
     let body = envelope(service, action, inner_args);
     let resp = client
         .post(control_url)
@@ -30,10 +31,10 @@ pub async fn soap_call(
     let text = resp.text().await.unwrap_or_default();
     if !status.is_success() {
         let fault = extract_tag(&text, "faultstring").unwrap_or_default();
-        return Err(format!(
+        return Err(CoreError::from(format!(
             "SOAP {action} 失败(HTTP {status}): {}",
             fault.trim()
-        ));
+        )));
     }
     Ok(text)
 }

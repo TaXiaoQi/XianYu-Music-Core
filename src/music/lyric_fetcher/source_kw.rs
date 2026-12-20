@@ -1,6 +1,7 @@
 //! 酷我（kw）歌词抓取：XOR 加密请求与逐字歌词解析。
 
 use super::*;
+use crate::error::CoreError;
 use base64::Engine;
 use regex::Regex;
 use std::sync::OnceLock;
@@ -34,7 +35,7 @@ fn kw_build_params(id: &str, is_get_lyricx: bool) -> String {
     base64::engine::general_purpose::STANDARD.encode(&output)
 }
 
-fn decode_kw_lyric(body_base64: &str) -> Result<String, String> {
+fn decode_kw_lyric(body_base64: &str) -> Result<String, CoreError> {
     let b64 = pad_base64(body_base64);
     let buf = base64::engine::general_purpose::STANDARD
         .decode(&b64)
@@ -110,7 +111,7 @@ pub fn ms_format(time_ms: u64) -> String {
     format!("[{:0>2}:{:0>2}.{:0>3}]", m, s, ms)
 }
 
-fn kw_parse_lrc(lrc: &str) -> Result<LyricResult, String> {
+fn kw_parse_lrc(lrc: &str) -> Result<LyricResult, CoreError> {
     let time_re = KW_LRC_TIME_RE.get_or_init(|| Regex::new(r"^\[([\d:.]*)]").unwrap());
     let tag_re = KW_TAG_RE.get_or_init(|| {
         Regex::new(r"\[(ver|ti|ar|al|offset|by|kuwo):\s*(\S+(?:\s+\S+)*)\s*]").unwrap()
@@ -120,7 +121,7 @@ fn kw_parse_lrc(lrc: &str) -> Result<LyricResult, String> {
     let mut tags: Vec<String> = Vec::new();
     let mut lrc_arr: Vec<(String, String)> = Vec::new(); // (time, text)
 
-    for line in lrc.split(|c| c == '\r' || c == '\n') {
+    for line in lrc.split(['\r', '\n']) {
         let line = line.trim();
         if line.is_empty() {
             continue;
@@ -171,7 +172,7 @@ fn kw_parse_lrc(lrc: &str) -> Result<LyricResult, String> {
     }
 
     if !is_lyricx && lrc_t.len() as f64 > lrc.len() as f64 * 0.3 && lrc.len() > lrc_t.len() + 6 {
-        return Err("failed".to_string());
+        return Err(CoreError::from("failed".to_string()));
     }
 
     let transform = |tags: &[String], lrclist: &[(String, String)]| -> String {
@@ -202,9 +203,7 @@ fn kw_parse_lrc(lrc: &str) -> Result<LyricResult, String> {
     })
 }
 
-pub async fn fetch_kw_lyric(
-    song_info: &LyricSongInfo,
-) -> Result<Option<LyricResult>, String> {
+pub async fn fetch_kw_lyric(song_info: &LyricSongInfo) -> Result<Option<LyricResult>, CoreError> {
     let url = format!(
         "http://newlyric.kuwo.cn/newlyric.lrc?{}",
         kw_build_params(&song_info.songmid, true)

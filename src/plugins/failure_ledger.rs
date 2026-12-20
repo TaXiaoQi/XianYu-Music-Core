@@ -94,8 +94,7 @@ pub fn ban_ttl(class: FailureClass, consecutive_failures: u32) -> u64 {
             if consecutive_failures < AUTH_BAN_THRESHOLD {
                 return 0;
             }
-            let doublings =
-                (consecutive_failures - AUTH_BAN_THRESHOLD).min(AUTH_BAN_MAX_DOUBLINGS);
+            let doublings = (consecutive_failures - AUTH_BAN_THRESHOLD).min(AUTH_BAN_MAX_DOUBLINGS);
             (AUTH_BAN_TTL_BASE_SECS << doublings).min(AUTH_BAN_TTL_MAX_SECS)
         }
         FailureClass::Transient => TRANSIENT_BAN_TTL_SECS,
@@ -217,7 +216,10 @@ mod tests {
             classify_failure("卡密不支持该平台"),
             FailureClass::Capability
         );
-        assert_eq!(classify_failure("无此音质: hires"), FailureClass::Capability);
+        assert_eq!(
+            classify_failure("无此音质: hires"),
+            FailureClass::Capability
+        );
         assert_eq!(classify_failure("未开放平台"), FailureClass::Capability);
         assert_eq!(
             classify_failure("不支持的音质: 192k"),
@@ -297,7 +299,10 @@ mod tests {
         assert!(ledger.is_banned(key, 0));
         // 熔断窗口内重复记账不刷新截止时间（三端语义）。
         ledger.record_failure(key, FailureClass::Deterministic, 59);
-        assert!(!ledger.is_banned(key, 60), "截止时间应仍为 60，未被 59+60 刷新");
+        assert!(
+            !ledger.is_banned(key, 60),
+            "截止时间应仍为 60，未被 59+60 刷新"
+        );
     }
 
     #[test]

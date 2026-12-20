@@ -1,6 +1,7 @@
 //! QQ 音乐（tx）榜单：fcg_v8_toplist_cp 固定 ID 并发探测 + 详情分页。
 
 use super::*;
+use crate::error::CoreError;
 
 use crate::music::lx_search::size_formate;
 
@@ -98,7 +99,7 @@ pub async fn tx_board_songs(
     board_id: &str,
     page: u32,
     limit: u32,
-) -> Result<Vec<LxSearchItem>, String> {
+) -> Result<Vec<LxSearchItem>, CoreError> {
     let url = tx_toplist_url(board_id, (page - 1) * limit, limit);
     let data = tokio::time::timeout(Duration::from_secs(8), http_get_json(&url, TX_HEADERS))
         .await

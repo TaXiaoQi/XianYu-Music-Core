@@ -1,6 +1,7 @@
 //! 咪咕（mg）音源搜索。
 
 use super::*;
+use crate::error::CoreError;
 use std::collections::HashMap;
 
 pub fn mg_filter_data(raw_data: &serde_json::Value) -> Vec<LxSearchItem> {
@@ -164,7 +165,7 @@ pub fn mg_filter_data(raw_data: &serde_json::Value) -> Vec<LxSearchItem> {
     list
 }
 
-pub async fn search_mg(keyword: &str, limit: u32) -> Result<Vec<LxSearchItem>, String> {
+pub async fn search_mg(keyword: &str, limit: u32) -> Result<Vec<LxSearchItem>, CoreError> {
     if limit <= super::SEARCH_PAGE_SIZE {
         return search_mg_page(keyword, 1, limit).await;
     }
@@ -174,7 +175,11 @@ pub async fn search_mg(keyword: &str, limit: u32) -> Result<Vec<LxSearchItem>, S
     .await
 }
 
-async fn search_mg_page(keyword: &str, page: u32, limit: u32) -> Result<Vec<LxSearchItem>, String> {
+async fn search_mg_page(
+    keyword: &str,
+    page: u32,
+    limit: u32,
+) -> Result<Vec<LxSearchItem>, CoreError> {
     let time = std::time::SystemTime::now();
     let timestamp = time
         .duration_since(std::time::UNIX_EPOCH)
@@ -208,7 +213,7 @@ async fn search_mg_page(keyword: &str, page: u32, limit: u32) -> Result<Vec<LxSe
     .await?;
 
     if result.get("code").and_then(|v| v.as_str()) != Some("000000") {
-        return Err("MG search: code != 000000".to_string());
+        return Err(CoreError::from("MG search: code != 000000".to_string()));
     }
 
     let song_result_data = result

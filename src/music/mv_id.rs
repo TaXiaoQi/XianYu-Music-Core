@@ -20,22 +20,8 @@ use serde_json::Value;
 
 /// MV 标识候选键，按优先级排序（两端实现逐键一致，语义分叉为零）。
 pub const MV_ID_KEYS: [&str; 16] = [
-    "mv",
-    "mvHash",
-    "mvdata",
-    "mvVid",
-    "mvId",
-    "vid",
-    "vid_hash",
-    "vhash",
-    "bvid",
-    "aid",
-    "cid",
-    "id",
-    "songmid",
-    "mvid",
-    "mid",
-    "hash",
+    "mv", "mvHash", "mvdata", "mvVid", "mvId", "vid", "vid_hash", "vhash", "bvid", "aid", "cid",
+    "id", "songmid", "mvid", "mid", "hash",
 ];
 
 /// 候选值是否构成有效 MV 标识：trim 后非空且不是 "0" / "false" / "null"
@@ -44,7 +30,10 @@ fn is_valid_mv_value(raw: &Value) -> bool {
     match raw {
         Value::String(s) => {
             let s = s.trim();
-            !(s.is_empty() || s == "0" || s.eq_ignore_ascii_case("false") || s.eq_ignore_ascii_case("null"))
+            !(s.is_empty()
+                || s == "0"
+                || s.eq_ignore_ascii_case("false")
+                || s.eq_ignore_ascii_case("null"))
         }
         Value::Number(n) => {
             // 字符串化后判占位（0/"0" 视为无标识，与两端 String(n) 语义一致）
@@ -109,22 +98,8 @@ mod tests {
         assert_eq!(
             MV_ID_KEYS,
             [
-                "mv",
-                "mvHash",
-                "mvdata",
-                "mvVid",
-                "mvId",
-                "vid",
-                "vid_hash",
-                "vhash",
-                "bvid",
-                "aid",
-                "cid",
-                "id",
-                "songmid",
-                "mvid",
-                "mid",
-                "hash",
+                "mv", "mvHash", "mvdata", "mvVid", "mvId", "vid", "vid_hash", "vhash", "bvid",
+                "aid", "cid", "id", "songmid", "mvid", "mid", "hash",
             ]
         );
     }

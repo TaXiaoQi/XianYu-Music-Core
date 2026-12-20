@@ -1,6 +1,7 @@
 //! Symphonia 解码器：封装 FormatReader/Decoder 为 BlockProducer，含流缓存 MediaSource 适配。
 
 use super::*;
+use crate::error::CoreError;
 
 // Symphonia 解码器（BlockProducer）
 // =========================================================================
@@ -172,7 +173,7 @@ impl SymphoniaDecoder {
         path: &str,
         stream_reader: Option<Box<dyn crate::player::stream_cache::ReadSeek + Send + Sync>>,
         stream_state: Option<crate::player::stream_cache::StreamingTempFileState>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, CoreError> {
         use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
         use symphonia::core::formats::FormatOptions;
         use symphonia::core::io::MediaSourceStream;
@@ -403,7 +404,7 @@ impl BlockProducer for SymphoniaDecoder {
         }
     }
 
-    fn try_seek(&mut self, pos: Duration) -> Result<(), String> {
+    fn try_seek(&mut self, pos: Duration) -> Result<(), CoreError> {
         // 转发到固有的重建式 seek 实现（方法解析优先命中固有方法）
         SymphoniaDecoder::try_seek(self, pos)
     }
@@ -412,12 +413,12 @@ impl BlockProducer for SymphoniaDecoder {
 impl SymphoniaDecoder {
     /// （非 trait）seek + 重建兜底：symphonia seek 失败且为流缓存源时整体
     /// 重建解码器后重试，避免状态污染导致管线死亡。
-    fn try_seek(&mut self, pos: Duration) -> Result<(), String> {
+    fn try_seek(&mut self, pos: Duration) -> Result<(), CoreError> {
         self.try_seek_inner(pos, true)
     }
 
     /// `allow_rebuild=false` 供重建后的新解码器复入，防止持久性失败无限递归。
-    fn try_seek_inner(&mut self, pos: Duration, allow_rebuild: bool) -> Result<(), String> {
+    fn try_seek_inner(&mut self, pos: Duration, allow_rebuild: bool) -> Result<(), CoreError> {
         use symphonia::core::formats::{SeekMode, SeekTo};
         use symphonia::core::units::Time;
 
@@ -450,7 +451,7 @@ impl SymphoniaDecoder {
                 // 流缓存源整体重建：新 reader 的 seek 自带「等下载追上目标」
                 // 语义，重建后从目标位置续解码；非流缓存源无重建能力，原样上报。
                 if !allow_rebuild {
-                    return Err(e.to_string());
+                    return Err(CoreError::from(e.to_string()));
                 }
                 let state = self.stream_state.clone().ok_or_else(|| e.to_string())?;
                 let fresh_reader = state

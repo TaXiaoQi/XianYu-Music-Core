@@ -17,6 +17,9 @@ pub struct StreamingTempFileReader {
 
 impl Read for StreamingTempFileReader {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        // post-download 解密等待的超时：解密线程异常终止时避免 read 永久自旋
+        let mut pending_since: Option<std::time::Instant> = None;
+        const POST_CHECK_WAIT_LIMIT: Duration = Duration::from_secs(30);
         loop {
             // Block reads if post-download QMC check/decryption is pending
             if let Some(ref flag) = self.post_check_pending {
@@ -25,10 +28,18 @@ impl Read for StreamingTempFileReader {
                         record_eof_diag(self, "post_check_failed");
                         return Ok(0);
                     }
+                    let started = *pending_since.get_or_insert_with(std::time::Instant::now);
+                    if started.elapsed() > POST_CHECK_WAIT_LIMIT {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            "等待下载后处理（QMC/CENC 解密）超时",
+                        ));
+                    }
                     std::thread::sleep(Duration::from_millis(3));
                     continue;
                 }
             }
+            pending_since = None;
 
             let downloaded = self.downloaded_bytes.load(Ordering::Relaxed);
             if self.pos < downloaded {
@@ -107,23 +118,45 @@ pub fn record_local_eof_diag(pos: u64, file_len: u64, retries: u32) {
 
 impl Seek for StreamingTempFileReader {
     fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
-        let target = match pos {
+        let target: u64 = match pos {
             SeekFrom::Start(n) => n,
-            SeekFrom::Current(n) => (self.pos as i64 + n).max(0) as u64,
-            SeekFrom::End(n) => {
-                if self.total_bytes.is_some() || self.download_complete.load(Ordering::Relaxed) {
-                    return self.file.seek(SeekFrom::End(n)).map(|p| {
-                        self.pos = p;
-                        p
-                    });
+            SeekFrom::Current(n) => {
+                let v = self.pos as i128 + n as i128;
+                if v < 0 {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "seek 位置越界（负数）",
+                    ));
                 }
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::Unsupported,
-                    "Cannot seek from end while download is in progress",
-                ));
+                v.min(u64::MAX as i128) as u64
+            }
+            SeekFrom::End(n) => {
+                // 已知总长时以总长为基准，而不是下载中文件当前（更短的）长度
+                let base = if let Some(total) = self.total_bytes {
+                    total
+                } else if self.download_complete.load(Ordering::Relaxed)
+                    || self.download_failed.load(Ordering::Relaxed)
+                {
+                    self.file.seek(SeekFrom::End(0))?
+                } else {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::Unsupported,
+                        "Cannot seek from end while download is in progress",
+                    ));
+                };
+                let v = base as i128 + n as i128;
+                if v < 0 {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "seek 位置越界（负数）",
+                    ));
+                }
+                v.min(u64::MAX as i128) as u64
             }
         };
 
+        let mut last_bytes = self.downloaded_bytes.load(Ordering::Relaxed);
+        let mut last_progress = std::time::Instant::now();
         loop {
             let downloaded = self.downloaded_bytes.load(Ordering::Relaxed);
             if target < downloaded
@@ -132,6 +165,15 @@ impl Seek for StreamingTempFileReader {
             {
                 self.pos = target;
                 return self.file.seek(SeekFrom::Start(target)).map(|_| target);
+            }
+            if downloaded > last_bytes {
+                last_bytes = downloaded;
+                last_progress = std::time::Instant::now();
+            } else if last_progress.elapsed() > Duration::from_secs(30) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "等待下载进度超时，无法 seek",
+                ));
             }
             // seek 通常在暂停态调用，阻塞影响小；仍用 3ms 短 sleep 保持一致。
             std::thread::sleep(Duration::from_millis(3));

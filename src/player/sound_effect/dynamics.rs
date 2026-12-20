@@ -91,6 +91,12 @@ pub struct DynamicsRack {
     mb_gain: [f32; 3],
 }
 
+impl Default for DynamicsRack {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl DynamicsRack {
     // DynamicsRack
     pub fn new() -> Self {

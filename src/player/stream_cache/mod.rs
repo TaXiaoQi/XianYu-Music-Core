@@ -15,6 +15,7 @@
 //! 拆分说明：临时文件读取见 temp_file，URL 探测见 url_probe，下载执行见 download，
 //! 完成文件的 CENC 就地解密见 decrypt。
 
+use crate::error::CoreError;
 pub use sha2::{Digest, Sha256};
 pub use std::collections::HashMap;
 pub use std::fs::{File, OpenOptions};
@@ -24,10 +25,10 @@ pub use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 pub use std::sync::{Arc, Mutex, OnceLock};
 pub use std::time::{Duration, SystemTime};
 
+pub mod decrypt;
 mod download;
 mod temp_file;
 mod url_probe;
-pub mod decrypt;
 
 pub use download::*;
 pub use temp_file::*;
@@ -107,7 +108,45 @@ impl<T: Read + Seek> ReadSeek for T {}
 
 /// 对已完整下载的缓存文件执行 CENC 后处理解密（就地，长度不变）。
 /// 若文件不是 CENC 加密则直接返回成功（无操作）。
-pub fn decrypt_cenc_file(path: &std::path::Path, cek: &str) -> Result<(), String> {
+pub fn decrypt_cenc_file(path: &std::path::Path, cek: &str) -> Result<(), CoreError> {
+    // 预检：流式扫描整个文件查找 `enca` 样本条目（常量内存，保证 max chunk 仅 256KB），
+    // 非 CENC 文件不整文件读入内存。跨块保留 3 字节重叠避免 magic 跨 chunk 漏检。
+    let has_enca = (|| -> Result<bool, CoreError> {
+        let mut f = File::open(path).map_err(|e| format!("读取缓存文件失败: {e}"))?;
+        let file_len = f
+            .metadata()
+            .map_err(|e| format!("读取缓存元数据失败: {e}"))?
+            .len();
+        if file_len == 0 {
+            return Ok(false);
+        }
+        const CHUNK_BYTES: usize = 256 * 1024;
+        let mut buf = vec![0u8; CHUNK_BYTES + 3];
+        let mut carry = 0usize;
+        loop {
+            let n = f
+                .read(&mut buf[carry..])
+                .map_err(|e| format!("读取缓存文件失败: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            let total = carry + n;
+            if buf[..total].windows(4).any(|w| w == b"enca") {
+                return Ok(true);
+            }
+            if total >= 3 {
+                buf.copy_within(total - 3..total, 0);
+                carry = 3;
+            } else {
+                carry = total;
+            }
+        }
+        Ok(false)
+    })()?;
+    if !has_enca {
+        return Ok(());
+    }
+
     let mut data = std::fs::read(path).map_err(|e| format!("读取缓存文件失败: {}", e))?;
     let key = crate::player::cenc::cek_to_key(cek).map_err(|e| e.to_string())?;
     let decrypted = crate::player::cenc::decrypt_cenc_in_place(&mut data, &key)
@@ -146,6 +185,16 @@ pub struct CacheEntry {
     /// 共享总长槽位（字节，0 = 未知）：下载线程回填，state/reader 实时读。
     /// 同一 URL 的 start_streaming_download 复用路径必须拿到同一线程写的槽。
     content_length_shared: Arc<AtomicU64>,
+    /// 以下共享状态必须在「下载中复用」路径原样返回给第二个调用方，否则第二个
+    /// reader 会丢失 QMC ekey、CENC 流式元数据、解密等待标志与下载错误。
+    ekey: Arc<Mutex<Option<String>>>,
+    cek: Arc<Mutex<Option<String>>>,
+    cenc_metadata: Arc<Mutex<Option<crate::player::cenc::CencMetadata>>>,
+    cenc_streaming: Arc<AtomicBool>,
+    post_check_pending: Arc<AtomicBool>,
+    download_error: Arc<Mutex<Option<String>>>,
+    /// 读句柄缓存：代理伺服热路径避免每次 read_url_range 都重新 open/seek。
+    read_file: Arc<Mutex<Option<File>>>,
     /// 下载线程句柄（detach，不阻塞；线程结束后自然回收）
     _download_handle: Option<std::thread::JoinHandle<()>>,
 }
@@ -238,6 +287,13 @@ impl StreamCacheManager {
                     download_failed: Arc::new(AtomicBool::new(false)),
                     content_length: Some(size),
                     content_length_shared: Arc::new(AtomicU64::new(size)),
+                    ekey: Arc::new(Mutex::new(None)),
+                    cek: Arc::new(Mutex::new(None)),
+                    cenc_metadata: Arc::new(Mutex::new(None)),
+                    cenc_streaming: Arc::new(AtomicBool::new(false)),
+                    post_check_pending: Arc::new(AtomicBool::new(false)),
+                    download_error: Arc::new(Mutex::new(None)),
+                    read_file: Arc::new(Mutex::new(None)),
                     _download_handle: None,
                 },
             );
@@ -369,7 +425,7 @@ pub fn is_buffer_ready(state: &StreamingTempFileState) -> bool {
 pub fn wait_buffer_ready(
     state: &StreamingTempFileState,
     running: &AtomicBool,
-) -> Result<(), String> {
+) -> Result<(), CoreError> {
     const STALL_WINDOW: Duration = Duration::from_secs(8);
     const MAX_WAIT: Duration = Duration::from_secs(12);
     let started = std::time::Instant::now();
@@ -377,23 +433,20 @@ pub fn wait_buffer_ready(
     let mut last_bytes: u64 = 0;
     loop {
         if let Some(err) = state.download_error() {
-            return Err(format!("流缓存下载失败: {err}"));
+            return Err(CoreError::from(format!("流缓存下载失败: {err}")));
         }
         if is_buffer_ready(state) {
             return Ok(());
         }
         let now = std::time::Instant::now();
         let elapsed = now.saturating_duration_since(started);
-        if !running.load(Ordering::Relaxed)
-            || now >= stall_deadline
-            || elapsed >= MAX_WAIT
-        {
-            return Err(format!(
+        if !running.load(Ordering::Relaxed) || now >= stall_deadline || elapsed >= MAX_WAIT {
+            return Err(CoreError::from(format!(
                 "流缓存缓冲超时(等待{}ms，已缓冲{}/{}B)",
                 elapsed.as_millis(),
                 state.downloaded_bytes(),
                 MIN_BUFFER_BYTES
-            ));
+            )));
         }
         let bytes = state.downloaded_bytes();
         if bytes > last_bytes {
@@ -448,7 +501,8 @@ pub fn invalidate_poisoned_cache(path: &str) -> String {
 /// 检查指定 URL 是否已缓存且下载完成。
 /// 用于播放前探测：若已缓存则直接复用，跳过插件重复请求（Baka 等前置请求易失败的音源）。
 pub fn is_url_cached(url: &str) -> bool {
-    let hash = url_hash(url);
+    // 与 begin_url_download/read_url_range/url_cache_status 保持同一 URL 清洗口径
+    let hash = url_hash(&sanitize_stream_url(url));
     let mgr = cache().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(entry) = mgr.entries.get(&hash) {
         return entry.download_complete.load(Ordering::Relaxed)
@@ -461,7 +515,7 @@ pub fn is_url_cached(url: &str) -> bool {
 /// 将指定 URL 的播放缓存复制为目标下载文件。
 /// 仅当该 URL 已完整缓存且未失败（download_complete && !download_failed && size > 0）时执行复制，
 /// 避免重复下载。返回写入的字节数。
-pub fn copy_cache_to(url: &str, dest_path: &str) -> Result<u64, String> {
+pub fn copy_cache_to(url: &str, dest_path: &str) -> Result<u64, CoreError> {
     let hash = url_hash(url);
     let src_path = {
         let mut mgr = cache().lock().map_err(|e| e.to_string())?;
@@ -473,13 +527,15 @@ pub fn copy_cache_to(url: &str, dest_path: &str) -> Result<u64, String> {
             || entry.download_failed.load(Ordering::Relaxed)
             || entry.size == 0
         {
-            return Err("缓存未下载完成".to_string());
+            return Err(CoreError::from("缓存未下载完成".to_string()));
         }
         // 刷新访问时间，避免复制期间被 LRU 淘汰
         entry.last_accessed = SystemTime::now();
         entry.path.clone()
     };
-    std::fs::copy(&src_path, dest_path).map_err(|e| format!("复制缓存文件失败: {}", e))
+    std::fs::copy(&src_path, dest_path)
+        .map_err(|e| format!("复制缓存文件失败: {}", e))
+        .map_err(CoreError::from)
 }
 
 /// 等待指定 URL 缓存下载完成（轮询，供前端 'wait' 失败行为使用）。
@@ -575,7 +631,7 @@ pub fn url_cache_status(url: &str) -> UrlCacheStatus {
 pub fn begin_url_download(
     url: &str,
     headers: &std::collections::HashMap<String, String>,
-) -> Result<(), String> {
+) -> Result<(), CoreError> {
     let cleaned = sanitize_stream_url(url);
     start_streaming_download(&cleaned, Some(headers), None, None, None).map(|_| ())
 }
@@ -585,7 +641,7 @@ pub fn begin_url_download(
 pub fn read_url_range(url: &str, offset: u64, max_len: u32) -> Vec<u8> {
     let cleaned = sanitize_stream_url(url);
     let hash = url_hash(&cleaned);
-    let (path, downloaded, complete, failed) = {
+    let (path, downloaded, complete, failed, read_file) = {
         let mgr = cache().lock().unwrap_or_else(|e| e.into_inner());
         match mgr.entries.get(&hash) {
             Some(entry) => (
@@ -593,6 +649,7 @@ pub fn read_url_range(url: &str, offset: u64, max_len: u32) -> Vec<u8> {
                 entry.downloaded_bytes.clone(),
                 entry.download_complete.clone(),
                 entry.download_failed.clone(),
+                entry.read_file.clone(),
             ),
             None => return Vec::new(),
         }
@@ -605,11 +662,21 @@ pub fn read_url_range(url: &str, offset: u64, max_len: u32) -> Vec<u8> {
         let avail = downloaded.load(Ordering::Relaxed);
         if offset < avail {
             let want = (avail - offset).min(max_len) as usize;
-            let mut file = match File::open(&path) {
-                Ok(f) => f,
-                Err(_) => return Vec::new(),
+            // 复用打开的读句柄：seek + read 在锁内完成（多读方串行，代价可接受）
+            let mut guard = match read_file.lock() {
+                Ok(g) => g,
+                Err(e) => e.into_inner(),
+            };
+            let file = match guard.as_mut() {
+                Some(f) => f,
+                None => match File::open(&path) {
+                    Ok(f) => guard.insert(f),
+                    Err(_) => return Vec::new(),
+                },
             };
             if file.seek(SeekFrom::Start(offset)).is_err() {
+                // 句柄失效（文件被淘汰重建）：丢弃缓存句柄，本次返回空
+                *guard = None;
                 return Vec::new();
             }
             let mut buf = vec![0u8; want];

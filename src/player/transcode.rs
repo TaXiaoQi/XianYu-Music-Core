@@ -8,6 +8,7 @@
 //!
 //! 转码一次后缓存命中即可直接本地播放，缓存文件受远程缓存 LRU 统一管理。
 
+use crate::error::CoreError;
 use std::fs;
 use std::io::{Seek, Write};
 use std::path::Path;
@@ -49,7 +50,7 @@ pub async fn transcode_to_wav(
     db_path: &str,
     cache_root: &Path,
     src_path: &str,
-) -> Result<TranscodeOutcome, String> {
+) -> Result<TranscodeOutcome, CoreError> {
     // 1) 解析出本地源文件：remote:// 先下载进远程缓存
     let local_path: String = if crate::remote::cache::is_remote_uri(src_path) {
         let conn = std::sync::Arc::new(std::sync::Mutex::new(crate::database::open_conn(db_path)?));
@@ -108,7 +109,7 @@ pub async fn transcode_to_wav(
 }
 
 /// 单文件解码：按扩展名分派 APE / WV 解码器，边解边写 WAV。
-fn decode_to_wav_file(src: &Path, wav: &Path, kind: &str) -> Result<(), String> {
+fn decode_to_wav_file(src: &Path, wav: &Path, kind: &str) -> Result<(), CoreError> {
     fs::create_dir_all(wav.parent().ok_or("目标目录缺失")?).map_err(|e| e.to_string())?;
     // 先写临时文件再改名，避免中断留下半个 WAV 被误命中缓存
     let tmp = wav.with_extension("wav.part");
@@ -116,7 +117,7 @@ fn decode_to_wav_file(src: &Path, wav: &Path, kind: &str) -> Result<(), String> 
     let result = match kind {
         "ape" => decode_ape(src, &tmp),
         "wv" => decode_wv(src, &tmp),
-        _ => Err("不支持的转码格式".to_string()),
+        _ => Err(CoreError::from("不支持的转码格式".to_string())),
     };
     match result {
         Ok(()) => {
@@ -131,7 +132,7 @@ fn decode_to_wav_file(src: &Path, wav: &Path, kind: &str) -> Result<(), String> 
 }
 
 /// QMC 加密文件解密为内部音频格式（流式字节解密，不重编码）。
-fn decrypt_qmc_to_file(src: &Path, out: &Path) -> Result<(), String> {
+fn decrypt_qmc_to_file(src: &Path, out: &Path) -> Result<(), CoreError> {
     let crypto =
         crate::player::qmc2::detect_qmc_crypto(src).ok_or("未识别 QMC 加密密钥（缺少 ekey）")?;
     fs::create_dir_all(out.parent().ok_or("目标目录缺失")?).map_err(|e| e.to_string())?;
@@ -150,13 +151,13 @@ fn decrypt_qmc_to_file(src: &Path, out: &Path) -> Result<(), String> {
         }
         Err(e) => {
             let _ = fs::remove_file(&tmp);
-            Err(e)
+            Err(CoreError::from(e))
         }
     }
 }
 
 /// AIFF → float32 WAV：symphonia 解码（移动端 ExoPlayer 无 AIFF 解码器）。
-fn decode_aiff_to_wav(src: &Path, out: &Path) -> Result<(), String> {
+fn decode_aiff_to_wav(src: &Path, out: &Path) -> Result<(), CoreError> {
     use symphonia::core::audio::SampleBuffer;
     use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
     use symphonia::core::formats::FormatOptions;
@@ -267,13 +268,13 @@ fn decode_aiff_to_wav(src: &Path, out: &Path) -> Result<(), String> {
         }
         Err(e) => {
             let _ = fs::remove_file(&tmp);
-            Err(e)
+            Err(CoreError::from(e))
         }
     }
 }
 
 /// APE（Monkey's Audio）：逐帧解码为交错 LE PCM 字节，直接写入 WAV。
-fn decode_ape(src: &Path, out: &Path) -> Result<(), String> {
+fn decode_ape(src: &Path, out: &Path) -> Result<(), CoreError> {
     let mut file = fs::File::open(src).map_err(|e| e.to_string())?;
     let start = file.stream_position().map_err(|e| e.to_string())?;
     let parsed = ape_decoder::format::parse(&mut file).map_err(|e| e.to_string())?;
@@ -286,7 +287,7 @@ fn decode_ape(src: &Path, out: &Path) -> Result<(), String> {
     let bytes_per_sample = parsed.bytes_per_sample as usize;
     let block_align = parsed.block_align as usize;
     if channels == 0 || sample_rate == 0 || bits == 0 || bytes_per_sample == 0 || block_align == 0 {
-        return Err("APE 头信息无效".to_string());
+        return Err(CoreError::from("APE 头信息无效".to_string()));
     }
 
     let mut decoder = ape_decoder::ApeDecoder::new(file).map_err(|e| e.to_string())?;
@@ -313,14 +314,14 @@ fn decode_ape(src: &Path, out: &Path) -> Result<(), String> {
 }
 
 /// WV（WavPack）：wavicle 整流解码（float 输出已归一，int 输出按位深截写）。
-fn decode_wv(src: &Path, out: &Path) -> Result<(), String> {
+fn decode_wv(src: &Path, out: &Path) -> Result<(), CoreError> {
     let bytes = fs::read(src).map_err(|e| e.to_string())?;
     let decoded = wavicle::decode_stream(&bytes).map_err(|e| format!("WV 解码失败：{e}"))?;
     let channels = decoded.channels.max(1);
     let sample_rate = decoded.sample_rate;
     let bits = decoded.bits_per_sample;
     if sample_rate == 0 || bits == 0 || decoded.samples.is_empty() {
-        return Err("WV 流信息无效".to_string());
+        return Err(CoreError::from("WV 流信息无效".to_string()));
     }
 
     let bytes_per_sample = (bits as usize / 8).max(1);

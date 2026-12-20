@@ -1,6 +1,7 @@
 //! 在线下载编排：进度上报、附加产物落地、下载历史、URL 体积探测。
 
 use super::*;
+use crate::error::CoreError;
 
 pub const DOWNLOAD_HISTORY_FILE: &str = "download_history.json";
 
@@ -20,31 +21,25 @@ pub async fn download_online_song(
     ekey: Option<String>,
     cek: Option<String>,
     headers: Option<std::collections::HashMap<String, String>>,
-) -> Result<String, String> {
-    // 实现
+) -> Result<String, CoreError> {
     use std::time::Instant;
     use tokio::fs::File;
     use tokio::io::AsyncWriteExt;
 
     if !(url.starts_with("http://") || url.starts_with("https://")) {
-        return Err("无效的下载链接".to_string());
+        return Err(CoreError::from("无效的下载链接".to_string()));
     }
 
-    // SSRF 防护：音源直链仅允许公网 http/https 目标，拒绝内网/回环/云元数据等
-    crate::security::ssrf::validate_outbound_url(&url)
+    // SSRF 防护：音源直链仅允许公网 http/https 目标，拒绝内网/回环/云元数据等（严格模式）
+    crate::security::ssrf::validate_outbound_url_strict(&url)
         .await
         .map_err(|e| format!("下载链接校验失败: {e}"))?;
 
-    let client = reqwest::Client::builder()
+    let client = crate::security::ssrf::outbound_client_builder(true)
         .timeout(std::time::Duration::from_secs(600))
-        // 每个跳转目标都需通过 SSRF 校验，防重定向到内网/元数据地址
-        .redirect(crate::security::ssrf::ssrf_redirect_policy())
-        // DNS pinning：连接复用校验时刻已钉住的公网 IP，杜绝 rebinding TOCTOU
-        .dns_resolver(crate::security::ssrf::pinned_dns_resolver())
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
         .build()
-        .map_err(|e| format!("创建下载请求客户端失败: {e}"))?; // 实现
-
+        .map_err(|e| format!("创建下载请求客户端失败: {e}"))?;
     let send_with_range = |with_range: bool| {
         let mut builder = client.get(&url).header(
 			"Accept",
@@ -76,80 +71,110 @@ pub async fn download_online_song(
             .map_err(|e| format!("发送下载请求（无 Range 回退）失败: {e}"))?;
     }
     if !response.status().is_success() {
-        return Err(format!("下载服务器返回错误状态: {}", response.status()));
+        return Err(CoreError::from(format!(
+            "下载服务器返回错误状态: {}",
+            response.status()
+        )));
     }
 
     let total_size = response.content_length().unwrap_or(0);
 
-    let dest = PathBuf::from(&dest_path);
+    let dest = crate::security::path_validator::validate_path(&dest_path, None)
+        .map_err(|e| format!("下载目标路径校验失败: {e}"))?;
     if let Some(parent) = dest.parent() {
         tokio::fs::create_dir_all(parent)
             .await
             .map_err(|e| format!("创建下载目录失败: {e}"))?;
     }
+    // 写临时文件再 rename：失败不破坏目标路径上已有文件；rename 在
+    // Windows/Unix 均替换已有目标。
+    let part_name = dest
+        .file_name()
+        .map(|n| format!("{}.part", n.to_string_lossy()))
+        .unwrap_or_else(|| "download.part".to_string());
+    let part_path = dest.with_file_name(part_name);
+    let _ = tokio::fs::remove_file(&part_path).await;
 
-    let mut file = File::create(&dest)
+    let mut file = File::create(&part_path)
         .await
         .map_err(|e| format!("创建目标文件失败: {e}"))?;
     let mut downloaded: u64 = 0;
     let start_time = Instant::now();
 
     let mut response = response;
+    let mut io_error: Option<String> = None;
     loop {
         match response.chunk().await {
             Ok(Some(chunk)) => {
-                file.write_all(&chunk)
-                    .await
-                    .map_err(|e| format!("写入文件失败: {e}"))?;
+                if let Err(e) = file.write_all(&chunk).await {
+                    io_error = Some(format!("写入文件失败: {e}"));
+                    break;
+                }
                 downloaded += chunk.len() as u64;
             }
             Ok(None) => break,
             Err(e) => {
-                drop(file);
-                let _ = tokio::fs::remove_file(&dest).await;
-                return Err(format!("下载数据分块失败: {e}"));
+                io_error = Some(format!("下载数据分块失败: {e}"));
+                break;
             }
         }
     }
 
-    file.flush()
-        .await
-        .map_err(|e| format!("刷新文件缓存失败: {e}"))?;
+    if io_error.is_none() {
+        if let Err(e) = file.flush().await {
+            io_error = Some(format!("刷新文件缓存失败: {e}"));
+        }
+    }
     drop(file);
 
+    if let Some(err) = io_error {
+        let _ = tokio::fs::remove_file(&part_path).await;
+        return Err(CoreError::from(err));
+    }
     if total_size > 0 && downloaded < total_size {
-        let _ = tokio::fs::remove_file(&dest).await;
-        return Err(format!(
+        let _ = tokio::fs::remove_file(&part_path).await;
+        return Err(CoreError::from(format!(
             "下载不完整（{downloaded}/{total_size} 字节），可能被其他下载器（如 IDM）拦截。请在下载器设置中排除本应用，或临时退出下载器后重试。"
-        ));
+        )));
     }
 
-    if let Some(ref ek) = ekey {
+    let decrypt_result: Result<(), CoreError> = if let Some(ref ek) = ekey {
         if !ek.is_empty() {
-            match decrypt_qmc_file_inplace(&dest, ek) {
-                Ok(_) => {}
-                Err(e) => {
-                    return Err(format!("QMC2 解密失败: {e}"));
-                }
-            }
+            decrypt_qmc_file_inplace(&part_path, ek)
+                .map(|_| ())
+                .map_err(|e| format!("QMC2 解密失败: {e}"))
+                .map_err(CoreError::from)
+        } else {
+            Ok(())
         }
     } else if let Some(ref ck) = cek {
         if !ck.is_empty() {
             // CENC 加密流（如网易 dolby 的渐进式 MP4/AES-CTR）：样本级
             // 就地解密，非 CENC 文件为无操作，与流缓存后处理同一实现。
-            crate::player::stream_cache::decrypt_cenc_file(&dest, ck)
-                .map_err(|e| format!("CENC 解密失败: {e}"))?;
+            crate::player::stream_cache::decrypt_cenc_file(&part_path, ck)
+                .map_err(|e| format!("CENC 解密失败: {e}"))
+                .map_err(CoreError::from)
+        } else {
+            Ok(())
         }
-    } else if let Some(extracted_ekey) = try_extract_ekey_from_file(&dest) {
-        match decrypt_qmc_file_inplace(&dest, &extracted_ekey) {
-            Ok(_) => {}
-            Err(e) => {
-                return Err(format!("QMC2 解密失败（footer ekey）: {e}"));
-            }
-        }
+    } else if let Some(extracted_ekey) = try_extract_ekey_from_file(&part_path) {
+        decrypt_qmc_file_inplace(&part_path, &extracted_ekey)
+            .map(|_| ())
+            .map_err(|e| format!("QMC2 解密失败（footer ekey）: {e}"))
+            .map_err(CoreError::from)
+    } else {
+        Ok(())
+    };
+    if let Err(e) = decrypt_result {
+        let _ = tokio::fs::remove_file(&part_path).await;
+        return Err(e);
     }
 
     let _ = start_time;
+    if let Err(e) = tokio::fs::rename(&part_path, &dest).await {
+        let _ = tokio::fs::remove_file(&part_path).await;
+        return Err(CoreError::from(format!("落盘失败: {e}")));
+    }
     Ok(dest.to_string_lossy().to_string())
 }
 
@@ -183,18 +208,16 @@ pub struct FinalizeDownloadExtrasResult {
 /// 下载后收尾编排：歌词保存 + 封面下载保存 + 元数据嵌入。
 pub async fn finalize_download_extras(
     request: FinalizeDownloadExtrasRequest,
-) -> Result<FinalizeDownloadExtrasResult, String> {
+) -> Result<FinalizeDownloadExtrasResult, CoreError> {
     let mut result = FinalizeDownloadExtrasResult::default();
 
     if let (Some(text), Some(path)) = (&request.lyrics_text, &request.lyrics_path) {
         if !text.is_empty() {
-            let dest = PathBuf::from(path);
-            if let Some(parent) = dest.parent() {
-                let _ = tokio::fs::create_dir_all(parent).await;
-            }
-            match tokio::fs::write(&dest, text).await {
-                Ok(_) => result.lyrics_saved = true,
-                Err(_) => {}
+            // 统一走带路径校验的写入口（validate_path + 自动建父目录）
+            if let Ok(_) =
+                crate::toolbox::misc_io::write_text_file(text.clone(), path.clone()).await
+            {
+                result.lyrics_saved = true
             }
         }
     }
@@ -219,36 +242,32 @@ pub async fn finalize_download_extras(
         v
     };
     for url in cover_candidates {
-        match fetch_image_bytes(url).await {
-            Ok(img) => {
-                if let Some(path) = &request.cover_path {
-                    let actual_ext = if img.mime.contains("png") {
-                        ".png"
-                    } else {
-                        ".jpg"
-                    };
-                    let final_path = if path.ends_with(".jpg") && actual_ext == ".png" {
-                        format!("{}.png", &path[..path.len() - 4])
-                    } else if path.ends_with(".png") && actual_ext == ".jpg" {
-                        format!("{}.jpg", &path[..path.len() - 4])
-                    } else {
-                        path.clone()
-                    };
-                    let dest = PathBuf::from(&final_path);
-                    if let Some(parent) = dest.parent() {
-                        let _ = tokio::fs::create_dir_all(parent).await;
-                    }
-                    match tokio::fs::write(&dest, &img.data).await {
-                        Ok(_) => {
-                            result.cover_saved = true;
-                        }
-                        Err(_) => {}
-                    }
+        if let Ok(img) = fetch_image_bytes(url).await {
+            if let Some(path) = &request.cover_path {
+                let actual_ext = if img.mime.contains("png") {
+                    ".png"
+                } else {
+                    ".jpg"
+                };
+                let final_path = if path.ends_with(".jpg") && actual_ext == ".png" {
+                    format!("{}.png", &path[..path.len() - 4])
+                } else if path.ends_with(".png") && actual_ext == ".jpg" {
+                    format!("{}.jpg", &path[..path.len() - 4])
+                } else {
+                    path.clone()
+                };
+                // 统一走带路径校验的写入口
+                if let Ok(_) =
+                    crate::toolbox::misc_io::save_download_bytes(img.data.clone(), final_path).await
+                {
+                    result.cover_saved = true;
                 }
-                result.cover_data = Some(img.data);
-                result.cover_mime = img.mime;
             }
-            Err(_) => {}
+            result.cover_data = Some(img.data);
+            result.cover_mime = img.mime;
+            // 拿到主封面即结束：fallback URL 只在主 URL 失败时使用，
+            // 否则会重复下载并覆盖已保存的封面。
+            break;
         }
     }
 
@@ -272,7 +291,7 @@ pub async fn finalize_download_extras(
             match tokio::task::spawn_blocking(move || write_metadata_to_file(&meta)).await {
                 Ok(Ok(())) => result.metadata_embedded = true,
                 Ok(Err(e)) => {
-                    result.metadata_error = Some(e);
+                    result.metadata_error = Some(String::from(e));
                 }
                 Err(e) => {
                     result.metadata_error = Some(format!("元数据嵌入任务失败: {e}"));
@@ -284,12 +303,12 @@ pub async fn finalize_download_extras(
     Ok(result)
 }
 
-pub fn download_history_path(data_dir: &Path) -> Result<PathBuf, String> {
+pub fn download_history_path(data_dir: &Path) -> Result<PathBuf, CoreError> {
     Ok(data_dir.join(DOWNLOAD_HISTORY_FILE))
 }
 
 /// 读取下载记录 JSON 文本。文件不存在或损坏时返回 `"{}"`。
-pub async fn read_download_history(data_dir: &Path) -> Result<String, String> {
+pub async fn read_download_history(data_dir: &Path) -> Result<String, CoreError> {
     let path = download_history_path(data_dir)?;
     if !path.is_file() {
         return Ok("{}".to_string());
@@ -297,12 +316,12 @@ pub async fn read_download_history(data_dir: &Path) -> Result<String, String> {
     match tokio::fs::read_to_string(&path).await {
         Ok(content) if !content.trim().is_empty() => Ok(content),
         Ok(_) => Ok("{}".to_string()),
-        Err(e) => Err(format!("读取下载记录失败: {e}")),
+        Err(e) => Err(CoreError::from(format!("读取下载记录失败: {e}"))),
     }
 }
 
 /// 写入下载记录 JSON 文本（整体覆盖），自动创建父目录。
-pub async fn write_download_history(data_dir: &Path, content: String) -> Result<(), String> {
+pub async fn write_download_history(data_dir: &Path, content: String) -> Result<(), CoreError> {
     let path = download_history_path(data_dir)?;
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent)
@@ -324,22 +343,18 @@ pub struct ProbeUrlInfo {
 }
 
 /// 用 `Range: bytes=0-0` 探测直链文件大小。
-pub async fn probe_url_size(url: String) -> Result<ProbeUrlInfo, String> {
+pub async fn probe_url_size(url: String) -> Result<ProbeUrlInfo, CoreError> {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
-        return Err("无效的探测链接".to_string());
+        return Err(CoreError::from("无效的探测链接".to_string()));
     }
 
-    // SSRF 防护：探测目标仅允许公网 http/https 地址
-    crate::security::ssrf::validate_outbound_url(&url)
+    // SSRF 防护：探测目标仅允许公网 http/https 地址（严格模式）
+    crate::security::ssrf::validate_outbound_url_strict(&url)
         .await
         .map_err(|e| format!("探测链接校验失败: {e}"))?;
 
-    let client = reqwest::Client::builder()
+    let client = crate::security::ssrf::outbound_client_builder(true)
         .timeout(std::time::Duration::from_secs(8))
-        // 每次跳转目标都需通过 SSRF 校验
-        .redirect(crate::security::ssrf::ssrf_redirect_policy())
-        // DNS pinning：连接复用校验时刻已钉住的公网 IP，杜绝 rebinding TOCTOU
-        .dns_resolver(crate::security::ssrf::pinned_dns_resolver())
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
         .build()
         .map_err(|e| format!("创建探测客户端失败: {e}"))?;

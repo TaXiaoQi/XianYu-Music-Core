@@ -1,3 +1,4 @@
+use crate::error::CoreError;
 // 网盘出站 HTTP 封装。
 //
 // 行为对齐移动端 cloud_http.dart：手动重定向（不自动跟随，逐跳捕获
@@ -15,13 +16,48 @@ static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 
 pub fn client() -> &'static reqwest::Client {
     CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
+        // 统一出站基线（严格档 + 解析钉住）；手动跟随重定向故关闭自动跳转，
+        // 每一跳由调用方经 `redirect_headers`/`http::request` 重新校验。
+        crate::security::ssrf::outbound_client_builder(true)
+            .redirect(Policy::none())
             .timeout(Duration::from_secs(15))
             .connect_timeout(Duration::from_secs(10))
-            .redirect(Policy::none())
             .build()
             .unwrap_or_default()
     })
+}
+
+fn url_host_lower(url: &str) -> Option<String> {
+    reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+}
+
+/// 跨主机重定向时剥离凭据类请求头（Cookie/Authorization/Token/Session/Signature 等），
+/// 防上游 `Location` 把云盘鉴权凭据带到第三方主机；同主机跳转保持原样。
+/// 同时用于手动重定向循环（调用方在每跳后更新 headers）。
+pub fn redirect_headers(
+    from_url: &str,
+    to_url: &str,
+    headers: &[(String, String)],
+) -> Vec<(String, String)> {
+    if url_host_lower(from_url) == url_host_lower(to_url) {
+        return headers.to_vec();
+    }
+    headers
+        .iter()
+        .filter(|(k, _)| {
+            let l = k.to_ascii_lowercase();
+            !(l.contains("cookie")
+                || l.contains("authorization")
+                || l.contains("auth")
+                || l.contains("token")
+                || l.contains("session")
+                || l.contains("signature")
+                || l.contains("secret"))
+        })
+        .cloned()
+        .collect()
 }
 
 /// 出站响应：status + headers + body + 原始 Set-Cookie 列表。
@@ -75,11 +111,12 @@ impl Outbound {
     }
 
     /// 懒解析 JSON；解析失败返回 Err。
-    pub fn json(&self) -> Result<Value, String> {
+    pub fn json(&self) -> Result<Value, CoreError> {
         serde_json::from_str::<Value>(&self.body)
             .ok()
             .filter(|v| v.is_object() || v.is_array())
             .ok_or_else(|| "接口返回格式异常".to_string())
+            .map_err(CoreError::from)
     }
 }
 
@@ -97,7 +134,10 @@ pub async fn request(
     url: &str,
     headers: &[(String, String)],
     body: Option<&Body>,
-) -> Result<Outbound, String> {
+) -> Result<Outbound, CoreError> {
+    // SSRF 防护：每一跳请求（含调用方手动跟随的 Location 目标）都先过严格出站校验
+    let validated = crate::security::ssrf::validate_outbound_url_strict(url).await?;
+    let url = validated.as_str();
     let m = reqwest::Method::from_bytes(method.to_uppercase().as_bytes())
         .map_err(|_| format!("非法请求方法: {method}"))?;
     let mut req = client().request(m, url);
@@ -158,7 +198,7 @@ pub async fn request(
     })
 }
 
-pub async fn get(url: &str, headers: &[(String, String)]) -> Result<Outbound, String> {
+pub async fn get(url: &str, headers: &[(String, String)]) -> Result<Outbound, CoreError> {
     request("GET", url, headers, None).await
 }
 
@@ -168,7 +208,9 @@ pub async fn request_with_client(
     client: &reqwest::Client,
     url: &str,
     headers: &[(String, String)],
-) -> Result<Outbound, String> {
+) -> Result<Outbound, CoreError> {
+    let validated = crate::security::ssrf::validate_outbound_url_strict(url).await?;
+    let url = validated.as_str();
     let mut req = client.get(url);
     for (k, v) in headers {
         req = req.header(k.as_str(), v.as_str());
@@ -204,7 +246,7 @@ pub async fn post_json(
     url: &str,
     headers: &[(String, String)],
     body: &Value,
-) -> Result<Outbound, String> {
+) -> Result<Outbound, CoreError> {
     request("POST", url, headers, Some(&Body::Json(body.clone()))).await
 }
 
@@ -212,7 +254,7 @@ pub async fn post_form(
     url: &str,
     headers: &[(String, String)],
     form: Vec<(String, String)>,
-) -> Result<Outbound, String> {
+) -> Result<Outbound, CoreError> {
     request("POST", url, headers, Some(&Body::Form(form))).await
 }
 
@@ -323,5 +365,28 @@ mod tests {
     fn url_decode_keeps_plus() {
         assert_eq!(url_decode("a%20b+c"), "a b+c");
         assert_eq!(url_decode("%E4%B8%AD%E6%96%87"), "中文");
+    }
+
+    #[test]
+    fn redirect_headers_strip_credentials_only_cross_host() {
+        let headers = vec![
+            ("Cookie".to_string(), "sid=1".to_string()),
+            ("Authorization".to_string(), "Bearer x".to_string()),
+            ("User-Agent".to_string(), "UA".to_string()),
+        ];
+        // 同主机跳转保留全部头
+        let same = redirect_headers(
+            "https://pan.baidu.com/a",
+            "https://pan.baidu.com/b",
+            &headers,
+        );
+        assert_eq!(same.len(), 3);
+        // 跨主机剥离 Cookie/Authorization，仅保留非凭据头
+        let cross = redirect_headers(
+            "https://pan.baidu.com/a",
+            "https://cdn.example.com/b",
+            &headers,
+        );
+        assert_eq!(cross, vec![("User-Agent".to_string(), "UA".to_string())]);
     }
 }

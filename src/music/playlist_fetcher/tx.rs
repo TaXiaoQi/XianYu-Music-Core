@@ -1,3 +1,4 @@
+use crate::error::CoreError;
 // 歌单导入 QQ 音乐平台实现：自前端 playlistImportTx.ts 移植（内置主链路）。
 
 use serde_json::{json, Value};
@@ -40,7 +41,7 @@ fn get_tx_list_id(raw_id: &str) -> Option<String> {
 }
 
 /// QQ 音乐歌单详情入口：对齐前端 getListDetailTx（playlistImportTx.ts）。
-pub(super) async fn get_list_detail_tx(raw_id: &str) -> Result<PlaylistImportResult, String> {
+pub(super) async fn get_list_detail_tx(raw_id: &str) -> Result<PlaylistImportResult, CoreError> {
     // TS 以 !id 判断空串，空串同样视为未解析
     let mut id = get_tx_list_id(raw_id).filter(|s| !s.is_empty());
     if id.is_none() && (raw_id.starts_with("http://") || raw_id.starts_with("https://")) {
@@ -75,7 +76,10 @@ pub(super) async fn get_list_detail_tx(raw_id: &str) -> Result<PlaylistImportRes
             Some(Value::String(s)) => s.clone(),
             Some(other) => other.to_string(),
         };
-        return Err(format!("QQ音乐歌单获取失败: code={}", code_text));
+        return Err(CoreError::from(format!(
+            "QQ音乐歌单获取失败: code={}",
+            code_text
+        )));
     }
 
     // cdlist 为空 → 空结果
@@ -223,7 +227,7 @@ async fn resolve_tx_share_url(url: &str) -> Option<String> {
     let resp = match http_fetch_json(url, "GET", &headers, None, None).await {
         Ok(resp) => resp,
         Err(e) => {
-            eprintln!("[playlist_fetcher] resolveTxShareUrl failed: {}", e);
+            log::warn!("[playlist_fetcher] resolveTxShareUrl failed: {}", e);
             return None;
         }
     };
@@ -329,7 +333,10 @@ mod tests {
     #[test]
     fn extract_tx_id_prefers_url_param_over_ssr() {
         let html = r#"playlist.html?id=8722212590&hosteuin=xx<script>__ssrFirstPageData__={"disstid":1111}"#;
-        assert_eq!(extract_tx_id_from_page(html), Some("8722212590".to_string()));
+        assert_eq!(
+            extract_tx_id_from_page(html),
+            Some("8722212590".to_string())
+        );
     }
 
     #[test]

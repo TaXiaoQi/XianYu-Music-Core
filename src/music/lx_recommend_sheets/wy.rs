@@ -1,12 +1,13 @@
 //! 网易云（wy）推荐歌单：catalogue 标签目录 + playlist/list 明文分页（免 weapi 加密）。
 
 use super::*;
+use crate::error::CoreError;
 
 use crate::music::lx_toplist::wy::WY_HEADERS;
 
 const PAGE_SIZE: u64 = 20;
 
-pub async fn wy_tags() -> Result<LxRecommendTagsResult, String> {
+pub async fn wy_tags() -> Result<LxRecommendTagsResult, CoreError> {
     let data = tokio::time::timeout(
         Duration::from_secs(6),
         http_get_json("https://music.163.com/api/playlist/catalogue", WY_HEADERS),
@@ -65,7 +66,7 @@ pub async fn wy_tags() -> Result<LxRecommendTagsResult, String> {
 pub async fn wy_sheets_by_tag(
     tag_id: &str,
     page: u32,
-) -> Result<LxRecommendSheetsResult, String> {
+) -> Result<LxRecommendSheetsResult, CoreError> {
     // 空标签走默认"全部"；cat 为中文标签名需 URL 编码
     let cat = if tag_id.is_empty() { "全部" } else { tag_id };
     let url = format!(

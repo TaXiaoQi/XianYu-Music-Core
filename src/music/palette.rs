@@ -1,3 +1,4 @@
+use crate::error::CoreError;
 // player/palette.rs - 封面取色（HSL 桶聚类）
 //
 // 从桌面端集色引擎（前端 Web Worker colorExtraction.worker.ts 迁移）移植：
@@ -135,7 +136,7 @@ fn create_candidate(bucket: &BucketAccumulator) -> PaletteCandidate {
     let midtone_affinity = 1.0 - ((average_lightness - 0.5).abs() / 0.5).min(1.0) * 0.45;
     let saturation_weight = 0.78 + average_saturation * 1.4;
     let neutral_penalty = if average_saturation < 0.12 { 0.52 } else { 1.0 };
-    let extreme_penalty = if average_lightness < 0.08 || average_lightness > 0.92 {
+    let extreme_penalty = if !(0.08..=0.92).contains(&average_lightness) {
         0.3
     } else {
         1.0
@@ -165,7 +166,7 @@ fn select_palette(candidates: &mut Vec<PaletteCandidate>, count: usize) -> Vec<P
             .unwrap_or(std::cmp::Ordering::Equal)
     });
 
-    let mut remaining: Vec<PaletteCandidate> = candidates.drain(..).collect();
+    let mut remaining: Vec<PaletteCandidate> = std::mem::take(candidates);
     let mut selected: Vec<PaletteCandidate> = vec![remaining.remove(0)];
 
     while selected.len() < count && !remaining.is_empty() {
@@ -383,7 +384,7 @@ fn extract_palette_from_image(
     process_pixel_data(rgba.as_raw(), count, color_boost, depth)
 }
 
-fn load_image_bytes(source: &str) -> Result<Vec<u8>, String> {
+fn load_image_bytes(source: &str) -> Result<Vec<u8>, CoreError> {
     if let Some(rest) = source.strip_prefix("data:") {
         let comma = rest
             .find(',')
@@ -394,13 +395,14 @@ fn load_image_bytes(source: &str) -> Result<Vec<u8>, String> {
             base64::engine::general_purpose::STANDARD
                 .decode(data)
                 .map_err(|e| e.to_string())
+                .map_err(CoreError::from)
         } else {
             let decoded = percent_decode(data);
             Ok(decoded)
         }
     } else if source.starts_with("http://") || source.starts_with("https://") {
         // SSRF 防护：封面色提取仅允许公网 http/https 目标，拒绝内网/回环/元数据等
-        crate::security::ssrf::validate_outbound_url_sync(&source)
+        crate::security::ssrf::validate_outbound_url_sync(source)
             .map_err(|e| format!("图片源校验失败: {e}"))?;
         // 本函数由 FRB 同步处理器在专用线程调用（非 tokio 上下文），
         // 建临时 current-thread runtime 执行异步请求，避免链接 reqwest blocking 模块。
@@ -424,7 +426,9 @@ fn load_image_bytes(source: &str) -> Result<Vec<u8>, String> {
             .map_err(|e| e.to_string())?;
         Ok(bytes.to_vec())
     } else {
-        std::fs::read(source).map_err(|e| e.to_string())
+        std::fs::read(source)
+            .map_err(|e| e.to_string())
+            .map_err(CoreError::from)
     }
 }
 
@@ -458,7 +462,7 @@ pub fn extract_palette(
     count: usize,
     color_boost: f64,
     depth: f64,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, CoreError> {
     let count = if count == 0 { 4 } else { count };
 
     let bytes = match load_image_bytes(&source) {
@@ -496,42 +500,5 @@ pub fn extract_palette_from_bytes(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn solid_color_rgba(r: u8, g: u8, b: u8) -> Vec<u8> {
-        let mut buf = Vec::with_capacity((CANVAS_SIZE as usize) * (CANVAS_SIZE as usize) * 4);
-        for _ in 0..(CANVAS_SIZE as usize) * (CANVAS_SIZE as usize) {
-            buf.push(r);
-            buf.push(g);
-            buf.push(b);
-            buf.push(255);
-        }
-        buf
-    }
-
-    #[test]
-    fn returns_four_colors_for_solid_image() {
-        let rgba = solid_color_rgba(200, 40, 40);
-        let palette = process_pixel_data(&rgba, 4, 56.0, 58.0);
-        assert_eq!(palette.len(), 4);
-        for color in &palette {
-            assert!(color.starts_with("hsl("));
-        }
-    }
-
-    #[test]
-    fn fallback_when_image_too_dark() {
-        // 近乎纯黑的像素全部被 l<0.02 过滤，应回退到静态调色板。
-        let rgba = solid_color_rgba(1, 1, 1);
-        let palette = process_pixel_data(&rgba, 4, 56.0, 58.0);
-        assert_eq!(palette.len(), 4);
-        assert_eq!(palette[0], FALLBACK_PALETTE[0]);
-    }
-
-    #[test]
-    fn fallback_palette_respects_count() {
-        assert_eq!(fallback_palette(2).len(), 2);
-        assert_eq!(fallback_palette(10).len(), 4);
-    }
-}
+#[path = "palette_tests.rs"]
+mod tests;

@@ -21,26 +21,27 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use xianyu_core::cloud::scoped_query::{filter_cached_audio, is_cloud_audio_name, ScopedCloudFile};
 use xianyu_core::link_protocol::{
-    encode_frame, encode_frames, FrameDecoder, MSG_TYPE_HELLO, MSG_TYPE_LYRIC, MSG_TYPE_STATE,
-    K_MSG_CHUNK,
-};
-use xianyu_core::plugins::sync_fingerprint::{content_hash, has_http_source};
-use xianyu_core::plugins::error_patterns;
-use xianyu_core::plugins::failure_ledger::{
-    ban_ttl, classify_failure, FailureClass, AUTH_BAN_THRESHOLD, AUTH_BAN_TTL_BASE_SECS,
-    AUTH_BAN_TTL_MAX_SECS, CAPABILITY_BAN_TTL_SECS, DETERMINISTIC_BAN_TTL_SECS,
-    TRANSIENT_BAN_TTL_SECS,
+    encode_frame, encode_frames, FrameDecoder, K_MSG_CHUNK, MSG_TYPE_HELLO, MSG_TYPE_LYRIC,
+    MSG_TYPE_STATE,
 };
 use xianyu_core::music::quality::{
     baka_to_mf_quality, normalize_quality_key, quality_aliases, quality_ladder, MF_QUALITY_ORDER,
 };
+use xianyu_core::plugins::error_patterns;
+use xianyu_core::plugins::failure_ledger::{
+    ban_ttl, FailureClass, AUTH_BAN_THRESHOLD, AUTH_BAN_TTL_BASE_SECS, AUTH_BAN_TTL_MAX_SECS,
+    CAPABILITY_BAN_TTL_SECS, DETERMINISTIC_BAN_TTL_SECS, TRANSIENT_BAN_TTL_SECS,
+};
+use xianyu_core::plugins::sync_fingerprint::{content_hash, has_http_source};
 use xianyu_core::settings_sync::section_affected_table_json;
 use xianyu_core::version::compare_versions;
 
 const REGENERATE_ENV: &str = "UPDATE_FIXTURES";
 
 fn fixtures_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures")
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
 }
 
 fn ord_str(o: Ordering) -> &'static str {
@@ -54,8 +55,20 @@ fn ord_str(o: Ordering) -> &'static str {
 /// 音质向量额外采样：大小写/空白/`-`→`_` 变体 + 未识别键 + 负例
 /// （从桌面 qualityMapping.test.ts 与 Core alias_hits 反推）。
 const QUALITY_VARIANTS: [&str; 14] = [
-    " 96K ", "HI-Res", "ATMOS+", "FLAC24BIT", "24-BIT", "  flac24bit  ", "galaxy916",
-    "EXHIGH", "SUPER", "LossLess", "unknown", "   ", "FLAC24-BIT", "spatial",
+    " 96K ",
+    "HI-Res",
+    "ATMOS+",
+    "FLAC24BIT",
+    "24-BIT",
+    "  flac24bit  ",
+    "galaxy916",
+    "EXHIGH",
+    "SUPER",
+    "LossLess",
+    "unknown",
+    "   ",
+    "FLAC24-BIT",
+    "spatial",
 ];
 
 /// 版本比较向量（含边界：预发布、多段数字、数字↔字母边界、混合分隔符、
@@ -173,12 +186,11 @@ fn chunk_frame(cid: u32, total: i64, idx: i64, data: &str, seq: u16) -> Vec<u8> 
         r#"{{"cid":{cid},"total":{total},"idx":{idx},"type":16,"data":{}}}"#,
         serde_json::to_string(data).unwrap()
     );
-    encode_frame(K_MSG_CHUNK, seq, &payload)
+    encode_frame(K_MSG_CHUNK, seq, &payload).unwrap()
 }
 
 fn build_link_fixture() -> Value {
-    let state_payload =
-        r#"{"isPlaying":true,"playMode":"shuffle","liked":false,"volume":0.5}"#;
+    let state_payload = r#"{"isPlaying":true,"playMode":"shuffle","liked":false,"volume":0.5}"#;
     let hello_payload = r#"{"ver":2,"role":"phone","name":"弦予"}"#;
     let big_payload = format!(
         r#"{{"lyric":{{"id":"song-001","payload":"{}"}}}}"#,
@@ -192,7 +204,7 @@ fn build_link_fixture() -> Value {
         ("encode_single_state", MSG_TYPE_STATE, state_payload, 7u16),
         ("encode_single_hello", MSG_TYPE_HELLO, hello_payload, 1u16),
     ] {
-        let frames = vec![encode_frame(msg_type, seq, payload)];
+        let frames = vec![encode_frame(msg_type, seq, payload).unwrap()];
         vectors.push(json!({
             "name": name,
             "mode": "encode",
@@ -204,11 +216,7 @@ fn build_link_fixture() -> Value {
     }
 
     // ---- decode 向量 ----
-    let mut decode = |name: &str,
-                      frames: Vec<Vec<u8>>,
-                      feed: &str,
-                      expected: Value,
-                      note: &str| {
+    let mut decode = |name: &str, frames: Vec<Vec<u8>>, feed: &str, expected: Value, note: &str| {
         vectors.push(json!({
             "name": name,
             "mode": "decode",
@@ -219,7 +227,7 @@ fn build_link_fixture() -> Value {
         }));
     };
 
-    let single = vec![encode_frame(MSG_TYPE_STATE, 5, state_payload)];
+    let single = vec![encode_frame(MSG_TYPE_STATE, 5, state_payload).unwrap()];
     let expected_single = {
         let mut d = FrameDecoder::new();
         expected_from(&d.feed(&single[0]))
@@ -279,7 +287,7 @@ fn build_link_fixture() -> Value {
 
     decode(
         "unknown_type_null",
-        vec![encode_frame(0x77, 1, "{}")],
+        vec![encode_frame(0x77, 1, "{}").unwrap()],
         "all",
         Value::Null,
         "未知 type → 拒绝",
@@ -462,11 +470,7 @@ const HASH_SAMPLES: [(&str, &str, &str); 6] = [
     ),
     // astral 键：UTF-16 排序（🎵key 代理对 D83C < FFFD）须先于 U+FFFD，
     // 锁死与 JS sort()/Dart compareTo 一致而非 Rust UTF-8 字节序
-    (
-        "astral_key_order",
-        "",
-        r#"{"🎵key":"v1","�key":"v2"}"#,
-    ),
+    ("astral_key_order", "", r#"{"🎵key":"v1","�key":"v2"}"#),
 ];
 
 /// 期望 hash（桌面 TS 现算，与 sync_fingerprint.rs 内嵌单测同源）
@@ -494,8 +498,7 @@ const HTTP_SOURCE_CASES: [(&str, &str, bool); 8] = [
 
 fn build_sync_fingerprint_fixture() -> Value {
     let mut vectors: Vec<Value> = Vec::new();
-    for ((name, script, user_vars_json), expected) in
-        HASH_SAMPLES.iter().zip(HASH_EXPECTED.iter())
+    for ((name, script, user_vars_json), expected) in HASH_SAMPLES.iter().zip(HASH_EXPECTED.iter())
     {
         let user_vars: BTreeMap<String, String> =
             serde_json::from_str(user_vars_json).expect("向量 userVars 解析失败");
@@ -645,7 +648,9 @@ fn build_lyric_encrypted_fixture() -> Value {
     })
 }
 
-fn write_if_requested(path: &Path, value: &Value) {    if std::env::var(REGENERATE_ENV).as_deref() == Ok("1") {        if let Some(dir) = path.parent() {
+fn write_if_requested(path: &Path, value: &Value) {
+    if std::env::var(REGENERATE_ENV).as_deref() == Ok("1") {
+        if let Some(dir) = path.parent() {
             fs::create_dir_all(dir).expect("create fixtures dir");
         }
         fs::write(path, serde_json::to_string_pretty(value).unwrap() + "\n")
@@ -665,7 +670,11 @@ fn quality_fixture_matches_core() {
     let built = build_quality_fixture();
     let path = fixtures_dir().join("quality_ladder.json");
     write_if_requested(&path, &built);
-    assert_eq!(load_fixture(&path), built, "quality_ladder.json 与 Core 实现漂移");
+    assert_eq!(
+        load_fixture(&path),
+        built,
+        "quality_ladder.json 与 Core 实现漂移"
+    );
 }
 
 #[test]
@@ -673,7 +682,11 @@ fn version_fixture_matches_core() {
     let built = build_version_fixture();
     let path = fixtures_dir().join("version_vectors.json");
     write_if_requested(&path, &built);
-    assert_eq!(load_fixture(&path), built, "version_vectors.json 与 Core 实现漂移");
+    assert_eq!(
+        load_fixture(&path),
+        built,
+        "version_vectors.json 与 Core 实现漂移"
+    );
 }
 
 #[test]
@@ -681,7 +694,11 @@ fn link_fixture_matches_core() {
     let built = build_link_fixture();
     let path = fixtures_dir().join("link_frames.json");
     write_if_requested(&path, &built);
-    assert_eq!(load_fixture(&path), built, "link_frames.json 与 Core 实现漂移");
+    assert_eq!(
+        load_fixture(&path),
+        built,
+        "link_frames.json 与 Core 实现漂移"
+    );
 }
 
 // ===================== 设置键→分节映射 fixture =====================
@@ -696,7 +713,11 @@ fn settings_section_fixture_matches_core() {
     let built = build_settings_section_fixture();
     let path = fixtures_dir().join("settings_section_map.json");
     write_if_requested(&path, &built);
-    assert_eq!(load_fixture(&path), built, "settings_section_map.json 与 Core 实现漂移");
+    assert_eq!(
+        load_fixture(&path),
+        built,
+        "settings_section_map.json 与 Core 实现漂移"
+    );
 }
 
 #[test]
@@ -706,10 +727,8 @@ fn sync_fingerprint_fixture_matches_core() {
     write_if_requested(&path, &built);
     // 复算内容指纹：Core 结果须与桌面 TS 现算的期望 hash 逐条一致
     for v in built["content_hash_vectors"].as_array().unwrap() {
-        let user_vars: BTreeMap<String, String> = serde_json::from_value(
-            v["userVars"].clone(),
-        )
-        .expect("向量 userVars 解析失败");
+        let user_vars: BTreeMap<String, String> =
+            serde_json::from_value(v["userVars"].clone()).expect("向量 userVars 解析失败");
         assert_eq!(
             content_hash(v["script"].as_str().unwrap(), &user_vars),
             v["expected"].as_str().unwrap(),
@@ -719,13 +738,23 @@ fn sync_fingerprint_fixture_matches_core() {
     }
     for v in built["http_source_vectors"].as_array().unwrap() {
         assert_eq!(
-            has_http_source(v["sourceUrl"].as_str().unwrap(), v["filePath"].as_str().unwrap()),
+            has_http_source(
+                v["sourceUrl"].as_str().unwrap(),
+                v["filePath"].as_str().unwrap()
+            ),
             v["expected"].as_bool().unwrap(),
             "http_source 向量 {:?} 漂移",
-            (v["sourceUrl"].as_str().unwrap(), v["filePath"].as_str().unwrap())
+            (
+                v["sourceUrl"].as_str().unwrap(),
+                v["filePath"].as_str().unwrap()
+            )
         );
     }
-    assert_eq!(load_fixture(&path), built, "sync_fingerprint.json 与 Core 实现漂移");
+    assert_eq!(
+        load_fixture(&path),
+        built,
+        "sync_fingerprint.json 与 Core 实现漂移"
+    );
 }
 
 #[test]
@@ -777,7 +806,11 @@ fn scoped_query_fixture_matches_core() {
             .collect();
         assert_eq!(got, want, "filter 向量 keyword={:?} 漂移", kw);
     }
-    assert_eq!(load_fixture(&path), built, "scoped_query_vectors.json 与 Core 实现漂移");
+    assert_eq!(
+        load_fixture(&path),
+        built,
+        "scoped_query_vectors.json 与 Core 实现漂移"
+    );
 }
 
 #[test]
@@ -793,5 +826,9 @@ fn lyric_encrypted_fixture_matches_core() {
             v["name"].as_str().unwrap()
         );
     }
-    assert_eq!(load_fixture(&path), built, "lyric_encrypted_vectors.json 与 Core 实现漂移");
+    assert_eq!(
+        load_fixture(&path),
+        built,
+        "lyric_encrypted_vectors.json 与 Core 实现漂移"
+    );
 }

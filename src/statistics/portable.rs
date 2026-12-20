@@ -1,10 +1,11 @@
 use super::*;
+use crate::error::CoreError;
 
 pub fn export_statistics_file(
     conn: &rusqlite::Connection,
     options: StatisticsExportOptions,
-) -> Result<StatisticsExportResult, String> {
-    ensure_statistics_aggregates(&conn)?;
+) -> Result<StatisticsExportResult, CoreError> {
+    ensure_statistics_aggregates(conn)?;
 
     let exported_at = now_iso_timestamp()?;
     let export_id = format!("stats-{}-{}", now_unix_seconds(), now_unix_millis());
@@ -16,12 +17,12 @@ pub fn export_statistics_file(
         export_id: export_id.clone(),
         library_fingerprint: None,
         stats: PortableStatisticsPayload {
-            global: query_global_stats(&conn)?,
-            songs: query_song_stats(&conn)?,
-            daily: query_daily_stats(&conn)?,
-            hourly: query_hourly_stats(&conn)?,
+            global: query_global_stats(conn)?,
+            songs: query_song_stats(conn)?,
+            daily: query_daily_stats(conn)?,
+            hourly: query_hourly_stats(conn)?,
             recent_plays: if options.include_recent_plays {
-                query_recent_plays(&conn)?
+                query_recent_plays(conn)?
             } else {
                 Vec::new()
             },
@@ -41,10 +42,10 @@ pub fn export_statistics_file(
 pub fn preview_statistics_import(
     conn: &rusqlite::Connection,
     options: StatisticsImportPreviewOptions,
-) -> Result<StatisticsImportPreview, String> {
+) -> Result<StatisticsImportPreview, CoreError> {
     let export = load_portable_export(&options.file_path)?;
-    ensure_statistics_aggregates(&conn)?;
-    let match_index = build_library_match_index(&conn)?;
+    ensure_statistics_aggregates(conn)?;
+    let match_index = build_library_match_index(conn)?;
 
     let matched_song_count = export
         .stats
@@ -79,9 +80,9 @@ pub fn preview_statistics_import(
 pub fn import_statistics_file(
     conn: &mut rusqlite::Connection,
     options: StatisticsImportOptions,
-) -> Result<StatisticsImportResult, String> {
+) -> Result<StatisticsImportResult, CoreError> {
     let export = load_portable_export(&options.file_path)?;
-    ensure_statistics_aggregates(&conn)?;
+    ensure_statistics_aggregates(conn)?;
 
     let already_imported = conn
         .query_row(
@@ -94,10 +95,10 @@ pub fn import_statistics_file(
         .is_some();
 
     if already_imported && !options.continue_duplicate_import {
-        return Err("该统计备份似乎已经导入过".to_string());
+        return Err(CoreError::from("该统计备份似乎已经导入过".to_string()));
     }
 
-    let match_index = build_library_match_index(&conn)?;
+    let match_index = build_library_match_index(conn)?;
     let tx = conn.transaction().map_err(|e| e.to_string())?;
 
     if matches!(options.mode, StatisticsImportMode::Overwrite) {
@@ -166,7 +167,7 @@ pub fn import_statistics_file(
 }
 
 /// 清零本地累计 + 每日听歌统计（服务端后台清零后下发，用于制裁违规用户）。
-pub fn clear_listen_stats(conn: &rusqlite::Connection) -> Result<(), String> {
+pub fn clear_listen_stats(conn: &rusqlite::Connection) -> Result<(), CoreError> {
     conn.execute(
         "UPDATE global_stats SET total_play_count = 0, total_play_time_ms = 0,
             first_played_at = NULL, last_played_at = NULL WHERE id = 1",
@@ -181,7 +182,7 @@ pub fn clear_listen_stats(conn: &rusqlite::Connection) -> Result<(), String> {
 pub fn get_favorite_artist_catalog(
     conn: &rusqlite::Connection,
     favorite_paths: Vec<String>,
-) -> Result<Vec<crate::music::types::ArtistCatalogItem>, String> {
+) -> Result<Vec<crate::music::types::ArtistCatalogItem>, CoreError> {
     if favorite_paths.is_empty() {
         return Ok(Vec::new());
     }
@@ -194,7 +195,7 @@ pub fn get_favorite_artist_catalog(
             continue;
         }
 
-        let Some(row) = load_song_catalog_row(&conn, &normalized_path)? else {
+        let Some(row) = load_song_catalog_row(conn, &normalized_path)? else {
             continue;
         };
 
@@ -242,7 +243,7 @@ pub fn get_favorite_artist_catalog(
 pub fn get_favorite_album_catalog(
     conn: &rusqlite::Connection,
     favorite_paths: Vec<String>,
-) -> Result<Vec<crate::music::types::AlbumCatalogItem>, String> {
+) -> Result<Vec<crate::music::types::AlbumCatalogItem>, CoreError> {
     if favorite_paths.is_empty() {
         return Ok(Vec::new());
     }
@@ -255,7 +256,7 @@ pub fn get_favorite_album_catalog(
             continue;
         }
 
-        let Some(row) = load_song_catalog_row(&conn, &normalized_path)? else {
+        let Some(row) = load_song_catalog_row(conn, &normalized_path)? else {
             continue;
         };
 
@@ -298,7 +299,7 @@ pub fn get_favorite_album_catalog(
 pub fn get_recent_album_catalog(
     conn: &rusqlite::Connection,
     recent_entries: Vec<RecentHistoryImportEntry>,
-) -> Result<Vec<RecentAlbumCatalogItem>, String> {
+) -> Result<Vec<RecentAlbumCatalogItem>, CoreError> {
     if recent_entries.is_empty() {
         return Ok(Vec::new());
     }
@@ -311,7 +312,7 @@ pub fn get_recent_album_catalog(
             continue;
         }
 
-        let Some(row) = load_song_catalog_row(&conn, &normalized_path)? else {
+        let Some(row) = load_song_catalog_row(conn, &normalized_path)? else {
             continue;
         };
 
@@ -363,7 +364,7 @@ pub fn get_favorite_song_paths_view(
     sort_mode: SongPathSortMode,
     detail_filter_type: Option<String>,
     detail_filter_value: Option<String>,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, CoreError> {
     if favorite_paths.is_empty() {
         return Ok(Vec::new());
     }
@@ -383,7 +384,7 @@ pub fn get_favorite_song_paths_view(
             continue;
         }
 
-        let Some(row) = load_song_view_row(&conn, &normalized_path)? else {
+        let Some(row) = load_song_view_row(conn, &normalized_path)? else {
             continue;
         };
 
@@ -419,7 +420,7 @@ pub fn get_recent_song_paths_view(
     recent_entries: Vec<RecentHistoryImportEntry>,
     query: Option<String>,
     sort_mode: SongPathSortMode,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, CoreError> {
     if recent_entries.is_empty() {
         return Ok(Vec::new());
     }
@@ -443,7 +444,7 @@ pub fn get_recent_song_paths_view(
 
     let mut rows: Vec<SongViewRow> = Vec::new();
     for normalized_path in latest_entries.into_keys() {
-        let Some(row) = load_song_view_row(&conn, &normalized_path)? else {
+        let Some(row) = load_song_view_row(conn, &normalized_path)? else {
             continue;
         };
 
@@ -464,7 +465,7 @@ pub fn get_recent_song_paths_view(
 pub fn get_recent_playlist_catalog(
     playlists: Vec<PlaylistImportItem>,
     recent_entries: Vec<RecentHistoryImportEntry>,
-) -> Result<Vec<RecentPlaylistCatalogItem>, String> {
+) -> Result<Vec<RecentPlaylistCatalogItem>, CoreError> {
     if playlists.is_empty() || recent_entries.is_empty() {
         return Ok(Vec::new());
     }
@@ -518,7 +519,7 @@ pub fn get_recent_playlist_catalog(
 pub fn remove_from_recent_history(
     conn: &mut rusqlite::Connection,
     song_paths: Vec<String>,
-) -> Result<(), String> {
+) -> Result<(), CoreError> {
     if song_paths.is_empty() {
         return Ok(());
     }
@@ -537,13 +538,15 @@ pub fn remove_from_recent_history(
     }
 
     drop(stmt);
-    tx.commit().map_err(|e| e.to_string())
+    tx.commit()
+        .map_err(|e| e.to_string())
+        .map_err(CoreError::from)
 }
 
 pub fn remove_songs_from_history_and_statistics(
     conn: &mut rusqlite::Connection,
     song_paths: Vec<String>,
-) -> Result<(), String> {
+) -> Result<(), CoreError> {
     if song_paths.is_empty() {
         return Ok(());
     }
@@ -565,22 +568,24 @@ pub fn remove_songs_from_history_and_statistics(
     }
 
     rebuild_statistics_aggregates(&tx)?;
-    tx.commit().map_err(|e| e.to_string())
+    tx.commit()
+        .map_err(|e| e.to_string())
+        .map_err(CoreError::from)
 }
 
-pub fn clear_recent_history(conn: &rusqlite::Connection) -> Result<(), String> {
+pub fn clear_recent_history(conn: &rusqlite::Connection) -> Result<(), CoreError> {
     conn.execute("DELETE FROM play_history WHERE event = 'recent'", [])
         .map_err(|e| e.to_string())?;
     Ok(())
 }
 
 /// 重置所有本地听歌统计数据（包括播放历史、聚合统计等），从零开始
-pub fn reset_local_statistics(conn: &rusqlite::Connection) -> Result<(), String> {
+pub fn reset_local_statistics(conn: &rusqlite::Connection) -> Result<(), CoreError> {
     // 清空所有播放历史
     conn.execute("DELETE FROM play_history", [])
         .map_err(|e| e.to_string())?;
     // 清空聚合统计
-    clear_aggregate_statistics(&conn)?;
+    clear_aggregate_statistics(conn)?;
     Ok(())
 }
 
@@ -588,7 +593,7 @@ pub fn reset_local_statistics(conn: &rusqlite::Connection) -> Result<(), String>
 pub fn record_play(
     conn: &mut rusqlite::Connection,
     payload: RecordPlayPayload,
-) -> Result<(), String> {
+) -> Result<(), CoreError> {
     let tx = conn.transaction().map_err(|e| e.to_string())?;
 
     // 规范化路径，确保与数据库中的路径格式一致
@@ -639,5 +644,7 @@ pub fn record_play(
         count_as_play,
     )?;
 
-    tx.commit().map_err(|e| e.to_string())
+    tx.commit()
+        .map_err(|e| e.to_string())
+        .map_err(CoreError::from)
 }

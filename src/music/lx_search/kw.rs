@@ -1,6 +1,7 @@
 //! 酷我（kw）音源搜索。
 
 use super::*;
+use crate::error::CoreError;
 use regex::Regex;
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -18,10 +19,7 @@ fn kw_handle_result(raw_data: &serde_json::Value) -> Option<Vec<LxSearchItem>> {
     for info in arr {
         let musicrid = info.get("MUSICRID").and_then(|v| v.as_str()).unwrap_or("");
         let song_id = musicrid.replace("MUSIC_", "");
-        let n_minfo = match info.get("N_MINFO").and_then(|v| v.as_str()) {
-            Some(v) => v,
-            None => return None, // 与前端一致：N_MINFO 为空时返回 null 触发重试
-        };
+        let n_minfo = info.get("N_MINFO").and_then(|v| v.as_str())?;
 
         let mut types = Vec::new();
         let mut lx_types = HashMap::new();
@@ -145,7 +143,7 @@ fn kw_handle_result(raw_data: &serde_json::Value) -> Option<Vec<LxSearchItem>> {
     Some(result)
 }
 
-pub async fn search_kw(keyword: &str, limit: u32) -> Result<Vec<LxSearchItem>, String> {
+pub async fn search_kw(keyword: &str, limit: u32) -> Result<Vec<LxSearchItem>, CoreError> {
     if limit <= super::SEARCH_PAGE_SIZE {
         return search_kw_page(keyword, 1, limit).await;
     }
@@ -155,7 +153,11 @@ pub async fn search_kw(keyword: &str, limit: u32) -> Result<Vec<LxSearchItem>, S
     .await
 }
 
-async fn search_kw_page(keyword: &str, page: u32, limit: u32) -> Result<Vec<LxSearchItem>, String> {
+async fn search_kw_page(
+    keyword: &str,
+    page: u32,
+    limit: u32,
+) -> Result<Vec<LxSearchItem>, CoreError> {
     // pn 为 0 起始页码
     let url = format!(
         "http://search.kuwo.cn/r.s?client=kt&all={}&pn={}&rn={}&uid=794762570&ver=kwplayer_ar_9.2.2.1&vipver=1&show_copyright_off=1&newver=1&ft=music&cluster=0&strategy=2012&encoding=utf8&rformat=json&vermerge=1&mobi=1&issubtitle=1",
@@ -172,9 +174,11 @@ async fn search_kw_page(keyword: &str, page: u32, limit: u32) -> Result<Vec<LxSe
         // 重试一次
         let retry = http_get_json(&url, &[]).await?;
         return kw_handle_result(retry.get("abslist").unwrap_or(&serde_json::Value::Null))
-            .ok_or_else(|| "KW search: no valid results".to_string());
+            .ok_or_else(|| "KW search: no valid results".to_string())
+            .map_err(CoreError::from);
     }
 
     kw_handle_result(result.get("abslist").unwrap_or(&serde_json::Value::Null))
         .ok_or_else(|| "KW search: N_MINFO missing".to_string())
+        .map_err(CoreError::from)
 }

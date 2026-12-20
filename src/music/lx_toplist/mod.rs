@@ -1,3 +1,4 @@
+use crate::error::CoreError;
 // lx_toplist - LX 榜单数据（榜单元数据链路的固定原生实现）
 //
 // 聚合 wy/kg/kw/tx 四平台榜单：列表页各平台并发拉取（失败平台跳过、按入参
@@ -90,14 +91,17 @@ pub async fn lx_toplist_board_songs(
     board_id: &str,
     page: u32,
     limit: u32,
-) -> Result<Vec<LxSearchItem>, String> {
+) -> Result<Vec<LxSearchItem>, CoreError> {
     let limit = if limit == 0 { 30 } else { limit.clamp(1, 100) };
     match source {
         "wy" => wy::wy_board_songs(board_id, page, limit).await,
         "kg" => kg::kg_board_songs(board_id, page, limit).await,
         "kw" => kw::kw_board_songs(board_id, page, limit).await,
         "tx" => tx::tx_board_songs(board_id, page, limit).await,
-        _ => Err(format!("Unknown LX toplist source: {}", source)),
+        _ => Err(CoreError::from(format!(
+            "Unknown LX toplist source: {}",
+            source
+        ))),
     }
 }
 

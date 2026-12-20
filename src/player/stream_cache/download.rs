@@ -1,6 +1,7 @@
 //! 流式下载执行：缓存文件创建、后台下载线程、请求头注入。
 
 use super::*;
+use crate::error::CoreError;
 
 /// 为在线音频创建流式缓存文件并启动后台下载。
 /// 如果同一 URL 的缓存已存在（下载完成），直接复用。
@@ -10,7 +11,7 @@ pub fn start_streaming_download(
     user_agent: Option<&str>,
     ekey: Option<&str>,
     cek: Option<&str>,
-) -> Result<StreamingTempFileState, String> {
+) -> Result<StreamingTempFileState, CoreError> {
     // Rust 端 URL 清洗：移除插件可能返回的反引号、引号、逗号等脏字符
     let cleaned_url = sanitize_stream_url(url);
     let url = cleaned_url.as_str();
@@ -33,9 +34,12 @@ pub fn start_streaming_download(
             && !entry.download_failed.load(Ordering::Relaxed)
         {
             // [CENC] 复用已完成缓存：若文件仍是加密态且提供了 cek，就地解密。
-            // 解密失败则移除缓存，走全新下载。
+            // 若该缓存是 CENC 流式模式完成的（磁盘上保持加密、由 reader 按样本解密），
+            // 则不能整文件解密，否则 reader 会二次解密把音频破坏。
+            let entry_path = entry.path.clone();
+            let streaming_active = entry.cenc_streaming.load(Ordering::Relaxed);
             if let Some(cek_str) = cek {
-                if let Err(_) = decrypt_cenc_file(&entry.path, cek_str) {
+                if !streaming_active && decrypt_cenc_file(&entry_path, cek_str).is_err() {
                     let failed = mgr.entries.remove(&hash);
                     if let Some(failed) = failed {
                         let _ = std::fs::remove_file(&failed.path);
@@ -46,35 +50,75 @@ pub fn start_streaming_download(
             // 重新查找（可能已被移除）
             if let Some(entry) = mgr.entries.get_mut(&hash) {
                 let downloaded = entry.size;
+                // 磁盘重建的完成条目没有运行期 ekey/cek，调用方传入时补写回共享槽
+                if let Some(ek) = ekey {
+                    if let Ok(mut guard) = entry.ekey.lock() {
+                        if guard.is_none() {
+                            *guard = Some(ek.to_string());
+                        }
+                    }
+                }
+                if let Some(ck) = cek {
+                    if let Ok(mut guard) = entry.cek.lock() {
+                        if guard.is_none() {
+                            *guard = Some(ck.to_string());
+                        }
+                    }
+                }
                 return Ok(StreamingTempFileState {
                     path: entry.path.to_string_lossy().to_string(),
-                    downloaded_bytes: Arc::new(AtomicU64::new(downloaded)),
-                    download_complete: Arc::new(AtomicBool::new(true)),
-                    download_failed: Arc::new(AtomicBool::new(false)),
+                    downloaded_bytes: entry.downloaded_bytes.clone(),
+                    download_complete: entry.download_complete.clone(),
+                    download_failed: entry.download_failed.clone(),
                     total_bytes: Some(downloaded),
-                    ekey: Arc::new(std::sync::Mutex::new(ekey.map(|s| s.to_string()))),
-                    cek: Arc::new(std::sync::Mutex::new(cek.map(|s| s.to_string()))),
-                    post_check_pending: None,
-                    cenc_metadata: Arc::new(std::sync::Mutex::new(None)),
-                    cenc_streaming: Arc::new(AtomicBool::new(false)),
-                    download_error: Arc::new(std::sync::Mutex::new(None)),
+                    ekey: entry.ekey.clone(),
+                    cek: entry.cek.clone(),
+                    post_check_pending: Some(entry.post_check_pending.clone()),
+                    cenc_metadata: entry.cenc_metadata.clone(),
+                    cenc_streaming: entry.cenc_streaming.clone(),
+                    download_error: entry.download_error.clone(),
                     content_length_shared: entry.content_length_shared.clone(),
                 });
             }
         } else {
-            // 下载进行中：复用同一个文件和下载状态
+            // 下载进行中：复用同一个文件和下载状态（包括 ekey/cek/CENC 元数据/
+            // 解密等待标志/错误槽，全部与下载线程共享同一组 Arc）。
+            // 加密参数冲突检测：调用方传入的 ekey/cek 与首次请求不一致时拒绝复用
+            // （下载线程已按首次参数启动，无法中途换密钥；完成后重试会走完成分支）。
+            let entry_ekey = entry.ekey.lock().ok().and_then(|g| g.clone());
+            let entry_cek = entry.cek.lock().ok().and_then(|g| g.clone());
+            let ekey_conflict = matches!((entry_ekey.clone(), ekey), (Some(a), Some(b)) if a != b);
+            let cek_conflict = matches!((entry_cek.clone(), cek), (Some(a), Some(b)) if a != b);
+            // 下载线程启动初期（download_thread: has_cek）已按首次 cek 决定是否走 CENC 后处理；
+            // 此时补传 cek 无法回改下载线程的 has_cek，会读到未解密密文，必须拒绝。
+            let cek_late = entry_cek.is_none() && cek.is_some();
+            if ekey_conflict || cek_conflict || cek_late {
+                return Err(CoreError::from(
+                    "同一 URL 正在下载，且本次的加密参数（ekey/cek）与首次请求不一致或晚于下载启动；\
+                     请等待下载完成后再重试（完成后会按新参数解密）"
+                        .to_string(),
+                ));
+            }
+            // 调用方补充了首次没有的 ekey：下载线程在收尾阶段读取该共享槽，可生效
+            if entry_ekey.is_none() {
+                if let Some(ek) = ekey {
+                    if let Ok(mut guard) = entry.ekey.lock() {
+                        *guard = Some(ek.to_string());
+                    }
+                }
+            }
             return Ok(StreamingTempFileState {
                 path: entry.path.to_string_lossy().to_string(),
                 downloaded_bytes: entry.downloaded_bytes.clone(),
                 download_complete: entry.download_complete.clone(),
                 download_failed: entry.download_failed.clone(),
                 total_bytes: None,
-                ekey: Arc::new(std::sync::Mutex::new(ekey.map(|s| s.to_string()))),
-                cek: Arc::new(std::sync::Mutex::new(cek.map(|s| s.to_string()))),
-                post_check_pending: None,
-                cenc_metadata: Arc::new(std::sync::Mutex::new(None)),
-                cenc_streaming: Arc::new(AtomicBool::new(false)),
-                download_error: Arc::new(std::sync::Mutex::new(None)),
+                ekey: entry.ekey.clone(),
+                cek: entry.cek.clone(),
+                post_check_pending: Some(entry.post_check_pending.clone()),
+                cenc_metadata: entry.cenc_metadata.clone(),
+                cenc_streaming: entry.cenc_streaming.clone(),
+                download_error: entry.download_error.clone(),
                 content_length_shared: entry.content_length_shared.clone(),
             });
         }
@@ -166,6 +210,13 @@ pub fn start_streaming_download(
             download_failed: download_failed.clone(),
             content_length: None,
             content_length_shared: content_length_shared.clone(),
+            ekey: shared_ekey.clone(),
+            cek: shared_cek.clone(),
+            cenc_metadata: cenc_metadata.clone(),
+            cenc_streaming: cenc_streaming.clone(),
+            post_check_pending: post_check_pending.clone(),
+            download_error: download_error.clone(),
+            read_file: Arc::new(Mutex::new(None)),
             _download_handle: Some(handle),
         },
     );
@@ -191,7 +242,6 @@ pub fn start_streaming_download(
 /// 优先检查常见字段名（url, data, musicUrl, audioUrl, src, link, file, path），
 /// 然后递归搜索任意层级的字符串值中以 http:// 或 https:// 开头且含音频扩展名的链接。
 /// 最后回退到任意 HTTP URL（不检查音频特征），并搜索 ekey 字段。
-
 pub fn apply_stream_request_headers(
     mut req: reqwest::RequestBuilder,
     headers: Option<&std::collections::HashMap<String, String>>,
@@ -259,6 +309,12 @@ async fn download_thread(
         }
     };
 
+    // SSRF：初始 URL 必须经统一出站校验（内容类直链用严格模式），并钉住解析结果
+    if let Err(e) = crate::security::ssrf::validate_outbound_url_strict(url).await {
+        fail_download(&format!("下载 URL 校验失败: {e}"), 0);
+        return;
+    }
+
     // [CENC] 加密音源需在下载完成后做后处理解密。提前置位 post_check_pending，
     // 使 is_buffer_ready 与 reader 在解密完成前阻塞，避免解码器读到未解密的 enca 文件。
     let has_cek = cek.lock().map(|c| c.is_some()).unwrap_or(false);
@@ -266,17 +322,13 @@ async fn download_thread(
         post_check_pending.store(true, Ordering::Relaxed);
     }
 
-    let client = match reqwest::Client::builder()
-        .timeout(Duration::from_secs(120))
+    let client = match crate::security::ssrf::outbound_client_builder(true)
+        // 不设整包总超时：大文件（母带 FLAC）慢速下载会被误杀；用连接/读空闲超时兜底
         .connect_timeout(Duration::from_secs(10))
         // 空闲读超时：CDN 对并发连接会随机饿死（长时间 0 字节），
         // 不设此项被饿死的下载会吊满 120s 总超时才报失败，
         // 表现为 downloaded_bytes 长时间不推进（代理侧被迫回退直连）。
         .read_timeout(Duration::from_secs(15))
-        // SSRF 纵深：跳转目标做 IP 字面量校验，防重定向到内网
-        .redirect(crate::security::ssrf::ip_literal_redirect_policy())
-        // DNS pinning：连接复用校验时刻已钉住的公网 IP，杜绝 rebinding TOCTOU
-        .dns_resolver(crate::security::ssrf::pinned_dns_resolver())
         .gzip(true)
         .brotli(true)
         .deflate(true)
@@ -315,13 +367,15 @@ async fn download_thread(
                 .chars()
                 .take(240)
                 .collect();
-            eprintln!("[stream_cache] HTTP {status}，body: {body_head}");
-            // 探针同构重试：裸 client（无压缩协商），仅透传网盘原始 headers
+            log::warn!("[stream_cache] HTTP {status}，body: {body_head}");
+            // 探针同构重试：不协商压缩，仅透传网盘原始 headers
             // （剔除注入的 Accept/Accept-Encoding）+ Range: bytes=0-，与
             // cloud-head 206 成功形态一致——通过则坐实 Accept/压缩协商触发
             // 风控；仍 403 则为 IP 级风控。
-            let probe_client = reqwest::Client::builder()
-                .timeout(core::time::Duration::from_secs(20))
+            // 探针 client 同样必须带 SSRF 重定向防护与解析钉住，不能退回裸 client。
+            let probe_client = crate::security::ssrf::outbound_client_builder(true)
+                .timeout(Duration::from_secs(20))
+                .connect_timeout(Duration::from_secs(10))
                 .build();
             match probe_client {
                 Ok(pc) => {
@@ -342,7 +396,7 @@ async fn download_thread(
                     }
                     match probe_req.send().await {
                         Ok(r) if r.status().is_success() => {
-                            eprintln!(
+                            log::warn!(
 								"[stream_cache] 探针同构重试通过 status={}（原请求含 Accept/压缩协商被风控）",
 								r.status()
 							);
@@ -401,6 +455,11 @@ async fn download_thread(
                     }
                 }
             }
+            // 从响应体提取的 URL 同样属于不可信输入，必须先过统一出站校验
+            if let Err(e) = crate::security::ssrf::validate_outbound_url_strict(&real_url).await {
+                fail_download(&format!("提取的音频 URL 校验失败: {e}"), 0);
+                return;
+            }
             // 用提取到的 URL 重新请求
             let retry_req =
                 apply_stream_request_headers(client.get(&real_url), headers, user_agent);
@@ -421,6 +480,13 @@ async fn download_thread(
                         // 二次提取：重试 URL 仍返回非音频内容，尝试再次提取
                         let retry_body: String = retry_resp.text().await.unwrap_or_default();
                         if let Some((real_url2, _)) = extract_audio_info_from_text(&retry_body) {
+                            if let Err(e) =
+                                crate::security::ssrf::validate_outbound_url_strict(&real_url2)
+                                    .await
+                            {
+                                fail_download(&format!("二次提取的音频 URL 校验失败: {e}"), 0);
+                                return;
+                            }
                             // 用二次提取的 URL 再次请求
                             let resp2_req = apply_stream_request_headers(
                                 client.get(&real_url2),

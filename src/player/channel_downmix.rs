@@ -10,7 +10,7 @@ pub fn downmix_frame(frame: &[f32]) -> (f32, f32) {
     let l = frame.first().copied().unwrap_or(0.0);
     let r = frame.get(1).copied().unwrap_or(l);
     match frame.len() {
-        0 | 1 | 2 => (l, r),
+        0..=2 => (l, r),
         3 => {
             // L R C
             let c = frame[2] * std::f32::consts::FRAC_1_SQRT_2;

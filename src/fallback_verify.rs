@@ -6,6 +6,7 @@
 //!
 //! 同文件还提供内测资格响应（check_beta_access）的签名校验。
 
+use crate::error::CoreError;
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 
 /// 三端统一的双公钥槽位 `(keyId, 公钥hex)`（32 字节），与私钥成对（私钥在
@@ -45,12 +46,7 @@ pub fn fallback_config_message(config_json: &str) -> Vec<u8> {
 
 /// 内测资格响应签名消息（与服务端 check_beta_access 逐字一致）：
 /// `xianyu-beta-access-v1\x00{device_id}\x00{allowed01}\x00{pending01}\x00{exp}`
-pub fn beta_access_message(
-    device_id: &str,
-    allowed: bool,
-    pending: bool,
-    exp: i64,
-) -> Vec<u8> {
+pub fn beta_access_message(device_id: &str, allowed: bool, pending: bool, exp: i64) -> Vec<u8> {
     format!(
         "xianyu-beta-access-v1\x00{device_id}\x00{}\x00{}\x00{exp}",
         i32::from(allowed),
@@ -59,13 +55,15 @@ pub fn beta_access_message(
     .into_bytes()
 }
 
-fn hex_to_bytes(hex: &str) -> Result<Vec<u8>, String> {
-    if hex.len() % 2 != 0 {
-        return Err("签名不是合法 hex".to_string());
+fn hex_to_bytes(hex: &str) -> Result<Vec<u8>, CoreError> {
+    if !hex.len().is_multiple_of(2) {
+        return Err(CoreError::from("签名不是合法 hex".to_string()));
     }
     (0..hex.len())
         .step_by(2)
-        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).map_err(|_| "签名不是合法 hex".to_string()))
+        .map(|i| {
+            u8::from_str_radix(&hex[i..i + 2], 16).map_err(|_| CoreError::from("签名不是合法 hex"))
+        })
         .collect()
 }
 
@@ -77,7 +75,7 @@ pub fn verify_beta_access_signature(
     pending: bool,
     exp: i64,
     signature: &str,
-) -> Result<bool, String> {
+) -> Result<bool, CoreError> {
     Ok(verify_with_public_keys(
         &beta_access_message(device_id, allowed, pending, exp),
         signature,
@@ -93,7 +91,7 @@ pub fn verify_fallback_config_signature(
     config_json: &str,
     signature: &str,
     key_id: Option<&str>,
-) -> Result<FallbackVerifyResult, String> {
+) -> Result<FallbackVerifyResult, CoreError> {
     verify_with_public_keys(&fallback_config_message(config_json), signature, key_id)
 }
 
@@ -107,7 +105,7 @@ fn verify_with_public_keys(
     msg: &[u8],
     signature: &str,
     key_id: Option<&str>,
-) -> Result<FallbackVerifyResult, String> {
+) -> Result<FallbackVerifyResult, CoreError> {
     let sig_bytes = hex_to_bytes(signature)?;
     if sig_bytes.len() != 64 {
         return Ok(FallbackVerifyResult::default());
@@ -189,7 +187,7 @@ mod tests {
                     .to_bytes(),
             ))
         })() else {
-            eprintln!("跳过：未设置 XY_FALLBACK_TEST_SEED");
+            log::warn!("跳过：未设置 XY_FALLBACK_TEST_SEED");
             return;
         };
         assert!(verify_beta_access_signature("dev1", true, false, 123, &sig).unwrap());
@@ -212,7 +210,7 @@ mod tests {
     #[test]
     fn rejects_tampered_config() {
         let Some(sig) = sign_of("{\"version\":1}") else {
-            eprintln!("跳过：未设置 XY_FALLBACK_TEST_SEED");
+            log::warn!("跳过：未设置 XY_FALLBACK_TEST_SEED");
             return;
         };
         assert!(
@@ -230,7 +228,7 @@ mod tests {
     #[test]
     fn key_id_binding_semantics() {
         let Some(sig) = sign_of("{\"version\":1}") else {
-            eprintln!("跳过：未设置 XY_FALLBACK_TEST_SEED");
+            log::warn!("跳过：未设置 XY_FALLBACK_TEST_SEED");
             return;
         };
         // 无 keyId / 空 keyId → 遍历槽位正常采纳

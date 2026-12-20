@@ -11,6 +11,7 @@
 //! Tags/cover: carried over from the source via lofty (unified TaggedFile IO).
 //! Resampling: rubato FftFixedIn when a target sample rate is requested.
 
+use crate::error::CoreError;
 use std::fs;
 use std::io::{Seek, Write};
 use std::path::{Path, PathBuf};
@@ -133,7 +134,13 @@ pub async fn convert_audio(
         .map_err(|e| format!("task dispatch failed: {e}"));
 
         let duration = start.elapsed().as_secs_f64();
-        push_result(&mut results, input, &out_path, res, duration);
+        push_result(
+            &mut results,
+            input,
+            &out_path,
+            res.map_err(CoreError::from),
+            duration,
+        );
     }
     results
 }
@@ -142,7 +149,7 @@ fn push_result(
     results: &mut Vec<ConvertResult>,
     input: &str,
     out_path: &Path,
-    res: Result<Result<(), String>, String>,
+    res: Result<Result<(), CoreError>, CoreError>,
     duration: f64,
 ) {
     let out_str = out_path.to_string_lossy().to_string();
@@ -158,14 +165,14 @@ fn push_result(
             input_path: input.to_string(),
             output_path: out_str,
             success: false,
-            error: Some(e),
+            error: Some(String::from(e)),
             duration_secs: duration,
         }),
         Err(e) => results.push(ConvertResult {
             input_path: input.to_string(),
             output_path: String::new(),
             success: false,
-            error: Some(e),
+            error: Some(String::from(e)),
             duration_secs: duration,
         }),
     }
@@ -213,18 +220,24 @@ pub async fn trim_audio(input_path: String, out_dir: String, opts: TrimOptions) 
 
     let duration = start.elapsed().as_secs_f64();
     let mut results = Vec::with_capacity(1);
-    push_result(&mut results, &input_path, &out_path, res, duration);
+    push_result(
+        &mut results,
+        &input_path,
+        &out_path,
+        res.map_err(CoreError::from),
+        duration,
+    );
     results.remove(0)
 }
 
 /// 探测音频时长（秒）。容器/头信息可估算时直接返回，否则完整解码统计（APE/WV/OGG 等）。
-pub async fn audio_probe_duration(path: String) -> Result<f64, String> {
+pub async fn audio_probe_duration(path: String) -> Result<f64, CoreError> {
     tokio::task::spawn_blocking(move || probe_duration_blocking(PathBuf::from(&path)))
         .await
         .map_err(|e| format!("task dispatch failed: {e}"))?
 }
 
-fn probe_duration_blocking(src: PathBuf) -> Result<f64, String> {
+fn probe_duration_blocking(src: PathBuf) -> Result<f64, CoreError> {
     if let Some(dur) = probe_symphonia_duration(&src) {
         if dur > 0.0 {
             return Ok(dur);
@@ -235,7 +248,10 @@ fn probe_duration_blocking(src: PathBuf) -> Result<f64, String> {
         InputClass::Ape => decode_ape_pcm(&src)?,
         InputClass::Wv => decode_wv_pcm(&src)?,
         InputClass::Unsupported => {
-            return Err(format!("unsupported input format: {}", extension_of(&src)))
+            return Err(CoreError::from(format!(
+                "unsupported input format: {}",
+                extension_of(&src)
+            )))
         }
     };
     let frames = pcm.len() / ch.max(1) as usize;
@@ -283,9 +299,12 @@ fn convert_blocking(
     out: &Path,
     fmt: OutputFormat,
     opts: &ConvertOptions,
-) -> Result<(), String> {
+) -> Result<(), CoreError> {
     if !src.is_file() {
-        return Err(format!("input not found: {}", src.display()));
+        return Err(CoreError::from(format!(
+            "input not found: {}",
+            src.display()
+        )));
     }
     let (sr, ch, pcm) = decode_input(src)?;
     render_output(
@@ -306,9 +325,12 @@ fn trim_blocking(
     out: &Path,
     fmt: OutputFormat,
     opts: &TrimOptions,
-) -> Result<(), String> {
+) -> Result<(), CoreError> {
     if !src.is_file() {
-        return Err(format!("input not found: {}", src.display()));
+        return Err(CoreError::from(format!(
+            "input not found: {}",
+            src.display()
+        )));
     }
     let (sr, ch, pcm) = decode_input(src)?;
     let nch = ch.max(1) as usize;
@@ -320,10 +342,10 @@ fn trim_blocking(
     let end =
         ((opts.end_secs * sr as f64).round() as i64).clamp(begin as i64, frames as i64) as usize;
     if end <= begin {
-        return Err(format!(
+        return Err(CoreError::from(format!(
             "选区为空：{:.3}s ~ {:.3}s",
             opts.start_secs, opts.end_secs
-        ));
+        )));
     }
     let sliced = pcm[begin * nch..end * nch].to_vec();
     render_output(
@@ -351,7 +373,7 @@ fn render_output(
     want_sr: Option<u32>,
     keep_cover: bool,
     keep_lyrics: bool,
-) -> Result<(), String> {
+) -> Result<(), CoreError> {
     let meta = read_source_meta(src);
     let mut target_sr = want_sr.unwrap_or(sr);
     // MP3（MPEG-1 Layer III）仅支持 ≤48kHz 的采样率，超限时钳制到 48kHz
@@ -371,7 +393,7 @@ fn render_output(
         OutputFormat::Mp3 => encode_mp3_f32(&tmp, sr, ch, &pcm),
     };
     match res {
-        Ok(()) => fs::rename(&tmp, out).map_err(|e| e.to_string()),
+        Ok(()) => fs::rename(&tmp, out).map_err(CoreError::from),
         Err(e) => {
             let _ = fs::remove_file(&tmp);
             Err(e)
@@ -385,12 +407,15 @@ fn render_output(
     Ok(())
 }
 
-fn decode_input(src: &Path) -> Result<(u32, u16, Vec<f32>), String> {
+fn decode_input(src: &Path) -> Result<(u32, u16, Vec<f32>), CoreError> {
     match classify_input(&extension_of(src)) {
         InputClass::Symphonia => decode_via_symphonia(src),
         InputClass::Ape => decode_ape_pcm(src),
         InputClass::Wv => decode_wv_pcm(src),
-        InputClass::Unsupported => Err(format!("unsupported input format: {}", extension_of(src))),
+        InputClass::Unsupported => Err(CoreError::from(format!(
+            "unsupported input format: {}",
+            extension_of(src)
+        ))),
     }
 }
 
@@ -440,7 +465,7 @@ fn write_output_tags(
     meta: &SourceMeta,
     keep_cover: bool,
     keep_lyrics: bool,
-) -> Result<(), String> {
+) -> Result<(), CoreError> {
     use lofty::config::WriteOptions;
     use lofty::file::{AudioFile, TaggedFileExt};
     use lofty::picture::{Picture, PictureType};
@@ -485,13 +510,14 @@ fn write_output_tags(
     tagged
         .save_to_path(out, WriteOptions::default())
         .map_err(|e| format!("tag save: {e}"))
+        .map_err(CoreError::from)
 }
 
 // ===== 重采样（rubato FftFixedIn） =====
 
 /// f32 交错 PCM 重采样。FFT 同步重采样：整块喂入，尾部补零冲刷，
 /// 去掉前端 output_delay 帧的群延迟后按期望帧数截断。
-fn resample_f32(pcm: &[f32], ch: u16, sr_in: u32, sr_out: u32) -> Result<Vec<f32>, String> {
+fn resample_f32(pcm: &[f32], ch: u16, sr_in: u32, sr_out: u32) -> Result<Vec<f32>, CoreError> {
     use rubato::{FftFixedIn, Resampler};
 
     if sr_in == sr_out || pcm.is_empty() || ch == 0 {
@@ -558,7 +584,7 @@ fn resample_f32(pcm: &[f32], ch: u16, sr_in: u32, sr_out: u32) -> Result<Vec<f32
     // 去掉前端群延迟，截断到期望帧数
     let drop = (delay * nch).min(out_all.len());
     out_all.drain(0..drop);
-    let keep_frames = (expected as usize).min(out_all.len() / nch);
+    let keep_frames = expected.min(out_all.len() / nch);
     out_all.truncate(keep_frames * nch);
     Ok(out_all)
 }
@@ -574,7 +600,7 @@ fn classify_input(ext: &str) -> InputClass {
     }
 }
 
-fn decode_via_symphonia(src: &Path) -> Result<(u32, u16, Vec<f32>), String> {
+fn decode_via_symphonia(src: &Path) -> Result<(u32, u16, Vec<f32>), CoreError> {
     use symphonia::core::audio::SampleBuffer;
     use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
     use symphonia::core::formats::FormatOptions;
@@ -638,7 +664,7 @@ fn decode_via_symphonia(src: &Path) -> Result<(u32, u16, Vec<f32>), String> {
             {
                 break
             }
-            Err(e) => return Err(format!("decode fail: {e}")),
+            Err(e) => return Err(CoreError::from(format!("decode fail: {e}"))),
         };
         if packet.track_id() != track_id {
             continue;
@@ -662,7 +688,7 @@ fn decode_via_symphonia(src: &Path) -> Result<(u32, u16, Vec<f32>), String> {
     Ok((sr, ch, all))
 }
 
-fn decode_ape_pcm(src: &Path) -> Result<(u32, u16, Vec<f32>), String> {
+fn decode_ape_pcm(src: &Path) -> Result<(u32, u16, Vec<f32>), CoreError> {
     let mut file = fs::File::open(src).map_err(|e| e.to_string())?;
     let start = file.stream_position().map_err(|e| e.to_string())?;
     let parsed = ape_decoder::format::parse(&mut file).map_err(|e| e.to_string())?;
@@ -699,13 +725,13 @@ fn decode_ape_pcm(src: &Path) -> Result<(u32, u16, Vec<f32>), String> {
                 all.push(v as f32 / 2147483648.0);
             }
         } else {
-            return Err(format!("unsupported APE bits: {bits}"));
+            return Err(CoreError::from(format!("unsupported APE bits: {bits}")));
         }
     }
     Ok((sr, ch, all))
 }
 
-fn decode_wv_pcm(src: &Path) -> Result<(u32, u16, Vec<f32>), String> {
+fn decode_wv_pcm(src: &Path) -> Result<(u32, u16, Vec<f32>), CoreError> {
     let bytes = fs::read(src).map_err(|e| e.to_string())?;
     let decoded = wavicle::decode_stream(&bytes).map_err(|e| format!("WV fail: {e}"))?;
     let ch = decoded.channels.max(1) as u16;
@@ -724,7 +750,7 @@ fn decode_wv_pcm(src: &Path) -> Result<(u32, u16, Vec<f32>), String> {
             16 => 32768.0,
             24 => 8388608.0,
             32 => 2147483648.0,
-            _ => return Err(format!("unsupported WV bits: {bits}")),
+            _ => return Err(CoreError::from(format!("unsupported WV bits: {bits}"))),
         };
         for v in &decoded.samples {
             all.push(*v as f32 / div);
@@ -733,96 +759,6 @@ fn decode_wv_pcm(src: &Path) -> Result<(u32, u16, Vec<f32>), String> {
     Ok((sr, ch, all))
 }
 
-fn encode_wav_f32(out: &Path, sr: u32, ch: u16, f32: &[f32]) -> Result<(), String> {
-    fs::create_dir_all(out.parent().ok_or("out_dir missing")?).map_err(|e| e.to_string())?;
-    let mut file = fs::File::create(out).map_err(|e| e.to_string())?;
-    let bits = 16u16;
-    let block_align = ch as u32 * (bits as u32 / 8);
-    let byte_rate = sr * block_align;
-    let n_frames = (f32.len() as u64 / ch as u64).min(u32::MAX as u64);
-    let data_len = n_frames
-        .saturating_mul(block_align as u64)
-        .min(u32::MAX as u64 - 64) as u32;
-    file.write_all(b"RIFF").map_err(|e| e.to_string())?;
-    file.write_all(&data_len.saturating_add(36).to_le_bytes())
-        .map_err(|e| e.to_string())?;
-    file.write_all(b"WAVE").map_err(|e| e.to_string())?;
-    file.write_all(b"fmt ").map_err(|e| e.to_string())?;
-    file.write_all(&16u32.to_le_bytes())
-        .map_err(|e| e.to_string())?;
-    file.write_all(&1u16.to_le_bytes())
-        .map_err(|e| e.to_string())?;
-    file.write_all(&ch.to_le_bytes())
-        .map_err(|e| e.to_string())?;
-    file.write_all(&sr.to_le_bytes())
-        .map_err(|e| e.to_string())?;
-    file.write_all(&byte_rate.to_le_bytes())
-        .map_err(|e| e.to_string())?;
-    file.write_all(&block_align.to_le_bytes())
-        .map_err(|e| e.to_string())?;
-    file.write_all(&bits.to_le_bytes())
-        .map_err(|e| e.to_string())?;
-    file.write_all(b"data").map_err(|e| e.to_string())?;
-    file.write_all(&data_len.to_le_bytes())
-        .map_err(|e| e.to_string())?;
-    let clamped: Vec<i16> = f32
-        .iter()
-        .map(|&s| (s * 32767.0).clamp(-32768.0, 32767.0).round() as i16)
-        .collect();
-    let bytes: Vec<u8> = clamped.iter().flat_map(|v| v.to_le_bytes()).collect();
-    file.write_all(&bytes).map_err(|e| e.to_string())?;
-    file.flush().map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-fn encode_flac_f32(out: &Path, sr: u32, ch: u16, f32: &[f32]) -> Result<(), String> {
-    fs::create_dir_all(out.parent().ok_or("out_dir missing")?).map_err(|e| e.to_string())?;
-    // f32 -> i16
-    let pcm: Vec<i32> = f32
-        .iter()
-        .map(|&s| (s * 32767.0).clamp(-32768.0, 32767.0).round() as i32)
-        .collect();
-    use flacenc::component::BitRepr;
-    use flacenc::error::Verify;
-    let source = flacenc::source::MemSource::from_samples(&pcm, ch as usize, 16, sr as usize);
-    let config = flacenc::config::Encoder::default();
-    let verified = config
-        .into_verified()
-        .map_err(|(_, e)| format!("config verify: {e:?}"))?;
-    let stream = flacenc::encode_with_fixed_block_size(&verified, source, 4096)
-        .map_err(|e| format!("FLAC encode: {e}"))?;
-    let mut file = fs::File::create(out).map_err(|e| e.to_string())?;
-    let mut sink = flacenc::bitsink::MemSink::<u8>::with_capacity(8192);
-    stream
-        .write(&mut sink)
-        .map_err(|e| format!("FLAC encode: {e}"))?;
-    file.write_all(sink.as_slice())
-        .map_err(|e| format!("FLAC write: {e}"))?;
-    Ok(())
-}
-
-fn encode_mp3_f32(out: &Path, sr: u32, ch: u16, f32: &[f32]) -> Result<(), String> {
-    fs::create_dir_all(out.parent().ok_or("out_dir missing")?).map_err(|e| e.to_string())?;
-    use rusty_mp3::{Error, Mp3Encoder, Mp3EncoderConfig};
-
-    let mut enc = Mp3Encoder::new(Mp3EncoderConfig {
-        bitrate_kbps: 192,
-        vbr_quality: None,
-    });
-    enc.push_pcm_f32(f32, ch, sr)
-        .map_err(|e| format!("MP3 push PCM: {e:?}"))?;
-    enc.finish();
-
-    let mut all_bytes: Vec<u8> = Vec::new();
-    loop {
-        match enc.next_packet() {
-            Ok(pkt) => all_bytes.extend_from_slice(&pkt),
-            Err(Error::Eof) => break,
-            Err(Error::Again) => break,
-            Err(e) => return Err(format!("MP3 encode: {e:?}")),
-        }
-    }
-
-    fs::write(out, &all_bytes).map_err(|e| e.to_string())?;
-    Ok(())
-}
+#[path = "audio_convert_encoders.rs"]
+mod encoders;
+use encoders::*;

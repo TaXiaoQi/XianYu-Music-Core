@@ -4,15 +4,20 @@
 // tests.rs 保持一致，API 走 core 公开入口——契约失败的测试即两条管线的行为差异清单。
 
 use xianyu_core::music::lyrics::{
-    build_structured_lyrics_payload, parse_raw_lyrics as dissect_source, score_romanized_latin_text as romanized_likeness,
-    ENHANCED_TRAILING_WORD_DURATION_MS as A2_TAIL_WORD_SPAN_MS, ParsedLineSourceFormat,
+    build_structured_lyrics_payload, parse_raw_lyrics as dissect_source,
+    score_romanized_latin_text as romanized_likeness, ParsedLineSourceFormat,
+    ENHANCED_TRAILING_WORD_DURATION_MS as A2_TAIL_WORD_SPAN_MS,
 };
 
 #[test]
 fn plugin_lrc_with_inline_angle_words_produces_display_words() {
     // am 等插件把逐字统一转成 lrc 返回：词级尖括号时间戳内嵌在 lyric 文本里
     let payload = build_structured_lyrics_payload(
-        ["[00:23.59]<00:23.75>塞<00:23.80>纳<00:24.61>啡", "[00:30.00]第二句"].join("\n"),
+        [
+            "[00:23.59]<00:23.75>塞<00:23.80>纳<00:24.61>啡",
+            "[00:30.00]第二句",
+        ]
+        .join("\n"),
     );
 
     let first = payload.display_lines.first().expect("应有解析行");
@@ -331,7 +336,9 @@ fn parses_joox_trailing_text_after_last_timestamp() {
 
 #[test]
 fn parses_yrc_fixture_into_word_timed_lines() {
-    let parsed = dissect_source(include_str!("../src/music/fixtures/lyrics/if_back_then.yrc"));
+    let parsed = dissect_source(include_str!(
+        "../src/music/fixtures/lyrics/if_back_then.yrc"
+    ));
 
     assert_eq!(parsed.len(), 2);
     assert_eq!(parsed[0].source_format, ParsedLineSourceFormat::Yrc);
@@ -417,25 +424,29 @@ fn parses_qq_qrc_mixed_with_translation_lrc() {
         "Qrc 行应保留逐字 words"
     );
     // 译文 LRC 行应按时间戳关联到对应行的 translated_text，而不是丢失/混入正文
-    let with_translation = parsed
-        .iter()
-        .find(|line| {
-            line.translated_text
-                .as_deref()
-                .map(|t| !t.trim().is_empty())
-                .unwrap_or(false)
-        });
+    let with_translation = parsed.iter().find(|line| {
+        line.translated_text
+            .as_deref()
+            .map(|t| !t.trim().is_empty())
+            .unwrap_or(false)
+    });
     assert!(
         with_translation.is_some(),
         "译文 LRC 应关联出 translated_text，实际全部为空；行数={}，前3行文本={:?}",
         parsed.len(),
-        parsed.iter().take(3).map(|l| l.text.as_str()).collect::<Vec<_>>()
+        parsed
+            .iter()
+            .take(3)
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>()
     );
 }
 
 #[test]
 fn parses_lys_fixture_into_word_timed_lines() {
-    let parsed = dissect_source(include_str!("../src/music/fixtures/lyrics/from_that_day.lys"));
+    let parsed = dissect_source(include_str!(
+        "../src/music/fixtures/lyrics/from_that_day.lys"
+    ));
 
     assert_eq!(parsed.len(), 2);
     assert_eq!(parsed[0].source_format, ParsedLineSourceFormat::Lys);
@@ -459,9 +470,7 @@ fn romaji_scoring_prefers_vowel_ending_token_sequences() {
     let spaced_romaji = "ha ji me te no ru bu ru wa";
     let compressed_latin = "hajimetenoruburuwa";
 
-    assert!(
-        romanized_likeness(spaced_romaji) > romanized_likeness(compressed_latin)
-    );
+    assert!(romanized_likeness(spaced_romaji) > romanized_likeness(compressed_latin));
 }
 
 #[test]
@@ -484,9 +493,8 @@ fn romaji_scoring_keeps_english_phrases_below_romaji_lines() {
 
 #[test]
 fn hard_role_rules_deduplicate_identical_main_and_translation() {
-    let payload = build_structured_lyrics_payload(
-        ["[00:01.000]相同歌词", "[00:01.000]相同歌词"].join("\n"),
-    );
+    let payload =
+        build_structured_lyrics_payload(["[00:01.000]相同歌词", "[00:01.000]相同歌词"].join("\n"));
 
     assert_eq!(payload.display_lines.len(), 1);
     assert_eq!(payload.display_lines[0].text, "相同歌词");
@@ -543,7 +551,8 @@ fn preprocess_expands_escaped_newlines() {
 
 #[test]
 fn parses_netease_json_word_level_lyrics() {
-    let raw = r#"[{"t":1000,"c":[{"tx":"你"},{"tx":"好"}]},{"t":2000,"c":[{"tx":"世"},{"tx":"界"}]}]"#;
+    let raw =
+        r#"[{"t":1000,"c":[{"tx":"你"},{"tx":"好"}]},{"t":2000,"c":[{"tx":"世"},{"tx":"界"}]}]"#;
     let parsed = dissect_source(raw);
 
     assert_eq!(parsed.len(), 2);
@@ -727,7 +736,11 @@ fn attaches_offset_translation_line_to_its_main_line() {
             .iter()
             .map(|line| (line.text.as_str(), line.translation.as_str()))
             .collect::<Vec<_>>();
-        assert_eq!(lines.len(), 1, "译文晚 {offset}ms 时应与主行合并，实际 {lines:?}");
+        assert_eq!(
+            lines.len(),
+            1,
+            "译文晚 {offset}ms 时应与主行合并，实际 {lines:?}"
+        );
         assert_eq!(lines[0].0, "夜に駆ける");
         assert_eq!(lines[0].1, "奔向夜晚", "译文晚 {offset}ms 时应关联出译文");
     }
@@ -760,7 +773,11 @@ fn attaches_offset_translation_line_when_translation_comes_first() {
             .iter()
             .map(|line| (line.text.as_str(), line.translation.as_str()))
             .collect::<Vec<_>>();
-        assert_eq!(lines.len(), 1, "中文在前、偏移 {offset}ms 时应合并，实际 {lines:?}");
+        assert_eq!(
+            lines.len(),
+            1,
+            "中文在前、偏移 {offset}ms 时应合并，实际 {lines:?}"
+        );
         assert_eq!(lines[0].0, "Running into the night", "应以外文为主行");
         assert_eq!(lines[0].1, "奔向夜晚", "中文应作为译文");
     }
@@ -771,7 +788,11 @@ fn keeps_same_script_pairs_separate_within_attach_window() {
     // 同一语言的两行即使相隔几十毫秒，也不能被当成「主行 + 译文」
     let cases: [(&str, &str, &str); 4] = [
         ("两条中文", "奔向夜晚", "夜幕降临"),
-        ("两条英文", "Running into the night", "Only thing that is burning"),
+        (
+            "两条英文",
+            "Running into the night",
+            "Only thing that is burning",
+        ),
         ("两条日语", "夜に駆ける", "沈むように溶けてゆく"),
         ("汉字行在前", "東京", "夜に駆ける"),
     ];
@@ -844,11 +865,7 @@ fn cantonese_romanization_swaps_chinese_to_main_and_marks_auto_show() {
 fn structurally_similar_english_is_not_treated_as_romanization() {
     // 长度结构与粤语用例相似，但含英文功能词 / 英文词形，必须保持「英文主行 + 中文译文」。
     let payload = build_structured_lyrics_payload(
-        [
-            "[00:06.000]Missing the feeling",
-            "[00:06.000]缺失的感觉",
-        ]
-        .join("\n"),
+        ["[00:06.000]Missing the feeling", "[00:06.000]缺失的感觉"].join("\n"),
     );
 
     assert_eq!(payload.display_lines.len(), 1);

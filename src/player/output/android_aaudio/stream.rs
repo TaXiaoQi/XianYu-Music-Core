@@ -1,6 +1,7 @@
 //! AAudio 流创建与格式协商：Float32/Int16 独占协商、共享模式回退、位深探测。
 
 use super::*;
+use crate::error::CoreError;
 
 /// 协商创建 AAudio 流。独占：先试 Float32 失败再试 Int16；
 /// 共享：走系统混音器（默认设备），按实际协商出的格式回读。
@@ -10,17 +11,21 @@ pub fn create_aaudio_stream(
     sample_rate: u32,
     channels: u16,
     shared: bool,
-) -> Result<(*mut AAudioStream, DeviceFormat, u32, u16), String> {
+) -> Result<(*mut AAudioStream, DeviceFormat, u32, u16), CoreError> {
     let formats = [DeviceFormat::Float32, DeviceFormat::Int16];
 
     for &fmt in &formats {
+        // SAFETY: lib 为 dlopen 校验过的 AAudio 函数表；builder/stream 指针来自 AAudio 创建接口并在本函数内成对释放。
         let stream = unsafe { try_open_stream(lib, device_id, sample_rate, channels, fmt, shared) };
         match stream {
             Ok(s) => {
+                // SAFETY: lib 为 dlopen 校验过的 AAudio 函数表；builder/stream 指针来自 AAudio 创建接口并在本函数内成对释放。
                 let actual_rate = unsafe { (lib.stream_get_sample_rate)(s) } as u32;
+                // SAFETY: lib 为 dlopen 校验过的 AAudio 函数表；builder/stream 指针来自 AAudio 创建接口并在本函数内成对释放。
                 let actual_channels = unsafe { (lib.stream_get_channel_count)(s) } as u16;
                 // 共享模式下系统可能重协商格式，按实际格式回读供字节转换使用。
                 let actual_fmt = if shared {
+                    // SAFETY: lib 为 dlopen 校验过的 AAudio 函数表；builder/stream 指针来自 AAudio 创建接口并在本函数内成对释放。
                     device_format_of(unsafe { (lib.stream_get_format)(s) })
                 } else {
                     Some(fmt)
@@ -28,6 +33,7 @@ pub fn create_aaudio_stream(
                 let actual_fmt = match actual_fmt {
                     Some(f) => f,
                     None => {
+                        // SAFETY: lib 为 dlopen 校验过的 AAudio 函数表；builder/stream 指针来自 AAudio 创建接口并在本函数内成对释放。
                         unsafe { (lib.stream_close)(s) };
                         continue;
                     }
@@ -39,9 +45,9 @@ pub fn create_aaudio_stream(
     }
 
     Err(if shared {
-        "无法创建 AAudio 共享流（需要 Android API 26+）".to_string()
+        CoreError::from("无法创建 AAudio 共享流（需要 Android API 26+）".to_string())
     } else {
-        "无法创建 AAudio 独占流（设备不支持独占模式或已被占用）".to_string()
+        CoreError::from("无法创建 AAudio 独占流（设备不支持独占模式或已被占用）".to_string())
     })
 }
 
@@ -53,7 +59,7 @@ pub fn create_aaudio_stream_bitperfect(
     sample_rate: u32,
     channels: u16,
     source_depth: Option<u8>,
-) -> Result<(*mut AAudioStream, DeviceFormat, u32, u16), String> {
+) -> Result<(*mut AAudioStream, DeviceFormat, u32, u16), CoreError> {
     let preferred: DeviceFormat = match source_depth {
         Some(d) if d <= 16 => DeviceFormat::Int16,
         Some(_) => DeviceFormat::I24Packed,
@@ -72,10 +78,13 @@ pub fn create_aaudio_stream_bitperfect(
     }
 
     for &fmt in &attempts {
+        // SAFETY: lib 为 dlopen 校验过的 AAudio 函数表；builder/stream 指针来自 AAudio 创建接口并在本函数内成对释放。
         let stream = unsafe { try_open_stream(lib, device_id, sample_rate, channels, fmt, false) };
         match stream {
             Ok(s) => {
+                // SAFETY: lib 为 dlopen 校验过的 AAudio 函数表；builder/stream 指针来自 AAudio 创建接口并在本函数内成对释放。
                 let actual_rate = unsafe { (lib.stream_get_sample_rate)(s) } as u32;
+                // SAFETY: lib 为 dlopen 校验过的 AAudio 函数表；builder/stream 指针来自 AAudio 创建接口并在本函数内成对释放。
                 let actual_channels = unsafe { (lib.stream_get_channel_count)(s) } as u16;
                 return Ok((s, fmt, actual_rate, actual_channels));
             }
@@ -83,7 +92,9 @@ pub fn create_aaudio_stream_bitperfect(
         }
     }
 
-    Err("无法创建 AAudio 独占流（设备不支持独占/整数格式）".to_string())
+    Err(CoreError::from(
+        "无法创建 AAudio 独占流（设备不支持独占/整数格式）".to_string(),
+    ))
 }
 
 /// 探测源文件的每样本位深（bit），供 bit-perfect 整数格式协商。
@@ -156,6 +167,9 @@ pub fn probe_source_bit_depth(path: &str) -> Option<u8> {
     None
 }
 
+/// # Safety
+/// `lib` 必须是 `AAudioLib::load` 成功加载后的函数表；失败时不会返回悬空指针，
+/// 返回的 stream 由调用方负责 `stream_close`。
 pub unsafe fn try_open_stream(
     lib: &AAudioLib,
     device_id: i32,
@@ -163,11 +177,11 @@ pub unsafe fn try_open_stream(
     channels: u16,
     fmt: DeviceFormat,
     shared: bool,
-) -> Result<*mut AAudioStream, String> {
+) -> Result<*mut AAudioStream, CoreError> {
     let mut builder: *mut AAudioStreamBuilder = std::ptr::null_mut();
     let result = (lib.create_stream_builder)(&mut builder);
     if result != AAUDIO_OK || builder.is_null() {
-        return Err(lib.result_text(result));
+        return Err(CoreError::from(lib.result_text(result)));
     }
 
     (lib.builder_set_direction)(builder, AAUDIO_DIRECTION_OUTPUT);
@@ -199,14 +213,14 @@ pub unsafe fn try_open_stream(
     (lib.builder_delete)(builder);
 
     if result != AAUDIO_OK || stream.is_null() {
-        return Err(lib.result_text(result));
+        return Err(CoreError::from(lib.result_text(result)));
     }
 
     // 验证实际格式（共享模式允许系统重协商，由调用方按实际格式回读）
     let actual_format = (lib.stream_get_format)(stream);
     if !shared && actual_format != fmt.aaudio_format() {
         (lib.stream_close)(stream);
-        return Err("设备拒绝了请求的格式".to_string());
+        return Err(CoreError::from("设备拒绝了请求的格式".to_string()));
     }
 
     Ok(stream)

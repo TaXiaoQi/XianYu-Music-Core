@@ -144,22 +144,43 @@ mod tests {
 
     #[test]
     fn mapping_single_section() {
-        assert_eq!(sections_for_change("playlist_added"), [DirtySection::Playlists]);
+        assert_eq!(
+            sections_for_change("playlist_added"),
+            [DirtySection::Playlists]
+        );
         assert_eq!(
             sections_for_change("playlist_reordered"),
             [DirtySection::Playlists]
         );
-        assert_eq!(sections_for_change("plugin_installed"), [DirtySection::Plugins]);
-        assert_eq!(sections_for_change("favorite_removed"), [DirtySection::Favorites]);
-        assert_eq!(sections_for_change("settings_changed"), [DirtySection::Settings]);
-        assert_eq!(sections_for_change("history_appended"), [DirtySection::History]);
-        assert_eq!(sections_for_change("cloud_cred_rotated"), [DirtySection::CloudCreds]);
+        assert_eq!(
+            sections_for_change("plugin_installed"),
+            [DirtySection::Plugins]
+        );
+        assert_eq!(
+            sections_for_change("favorite_removed"),
+            [DirtySection::Favorites]
+        );
+        assert_eq!(
+            sections_for_change("settings_changed"),
+            [DirtySection::Settings]
+        );
+        assert_eq!(
+            sections_for_change("history_appended"),
+            [DirtySection::History]
+        );
+        assert_eq!(
+            sections_for_change("cloud_cred_rotated"),
+            [DirtySection::CloudCreds]
+        );
     }
 
     #[test]
     fn unknown_kind_is_empty() {
         assert!(sections_for_change("").is_empty());
         assert!(sections_for_change("playlists_changed").is_empty());
-        assert!(sections_for_change("PLAYLIST_ADDED").is_empty(), "大小写敏感");
+        assert!(
+            sections_for_change("PLAYLIST_ADDED").is_empty(),
+            "大小写敏感"
+        );
     }
 }

@@ -59,10 +59,7 @@ impl SongSourceKind {
     pub fn from_path(path: &str, has_online_info: bool) -> Self {
         if path.starts_with("cloud://") {
             Self::Cloud
-        } else if path.starts_with("lx://")
-            || path.starts_with("plugin://")
-            || has_online_info
-        {
+        } else if path.starts_with("lx://") || path.starts_with("plugin://") || has_online_info {
             Self::Online
         } else {
             Self::Local
@@ -191,13 +188,13 @@ mod tests {
             pref
         ));
         // 空路径防御
-        assert!(!should_play_local(Some(""), "lx://kw/1", Some("lx://kw/1"), pref));
         assert!(!should_play_local(
-            Some("a.mp3"),
-            "",
             Some(""),
+            "lx://kw/1",
+            Some("lx://kw/1"),
             pref
         ));
+        assert!(!should_play_local(Some("a.mp3"), "", Some(""), pref));
         // Off 档：一律不换
         assert!(!should_play_local(
             Some("D:/dl/song.mp3"),

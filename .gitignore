@@ -1,5 +1,9 @@
 # Rust 构建缓存
 /target/
+/xy-plugin-host/target/
+
+# 工作区统一使用根 Cargo.lock
+/xy-plugin-host/Cargo.lock
 
 # 示例测试素材（体积大，不入库）
 /examples/fixtures/

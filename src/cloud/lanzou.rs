@@ -1,3 +1,4 @@
+use crate::error::CoreError;
 // 蓝奏云 provider（httpPassword；分享免登录免转存直链 directPlayable=true）。
 //
 // 移植自移动端 providers/lanzou_provider.dart（六个代理 op 逐行对齐）。
@@ -198,7 +199,7 @@ async fn unpack_lanrar_verify(
     direct: &str,
     cookie: Option<&str>,
     body: &str,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, CoreError> {
     if !body.contains("ajax.php") {
         return Ok(None);
     }
@@ -228,7 +229,7 @@ async fn unpack_lanrar_verify(
     for _round in 0..3 {
         let (file, sign) = match extract_verify_file_sign(&cur_body) {
             Some(fs) => fs,
-            None => return Err("验证页缺 file/sign 常量".to_string()),
+            None => return Err(CoreError::from("验证页缺 file/sign 常量".to_string())),
         };
         for el in ["2"] {
             // 只走 el=2（box2「网络异常验证」档，2026-10 实测唯一放行档；
@@ -338,7 +339,7 @@ async fn unpack_lanrar_verify(
             break; // 刷新后不再是验证页（可能已放行/变挑战页），停止
         }
     }
-    Err(last)
+    Err(CoreError::from(last))
 }
 
 /// 直链 json 统一组装：UA 头 + acw WAF cookie（预过挑战）+ 二次验证页
@@ -425,33 +426,40 @@ async fn request_follow(
     url: &str,
     headers: &[(String, String)],
     body: Option<Body>,
-) -> Result<Outbound, String> {
+) -> Result<Outbound, CoreError> {
     let mut current = url.to_string();
     let mut m = method.to_string();
     let mut b = body;
+    let mut current_headers = headers.to_vec();
     let mut hops = 0usize;
     loop {
-        let resp = http::request(&m, &current, headers, b.as_ref()).await?;
+        let resp = http::request(&m, &current, &current_headers, b.as_ref()).await?;
         if !(300..400).contains(&resp.status) {
             return Ok(resp);
         }
         let loc = resp.location().unwrap_or_default();
         if loc.is_empty() {
-            return Err(format!("网络请求失败: 重定向缺少 Location: {current}"));
+            return Err(CoreError::from(format!(
+                "网络请求失败: 重定向缺少 Location: {current}"
+            )));
         }
         if hops >= 5 {
-            return Err(format!("网络请求失败: 重定向次数超限: {current}"));
+            return Err(CoreError::from(format!(
+                "网络请求失败: 重定向次数超限: {current}"
+            )));
         }
         hops += 1;
         if resp.status == 303 || (resp.status == 302 && m != "GET") {
             m = "GET".to_string();
             b = None;
         }
-        current = resolve_url(&current, &loc);
+        let next = resolve_url(&current, &loc);
+        current_headers = http::redirect_headers(&current, &next, &current_headers);
+        current = next;
     }
 }
 
-async fn get_follow(url: &str, headers: &[(String, String)]) -> Result<Outbound, String> {
+async fn get_follow(url: &str, headers: &[(String, String)]) -> Result<Outbound, CoreError> {
     request_follow("GET", url, headers, None).await
 }
 
@@ -459,7 +467,7 @@ async fn post_form_follow(
     url: &str,
     headers: &[(String, String)],
     form: Vec<(String, String)>,
-) -> Result<Outbound, String> {
+) -> Result<Outbound, CoreError> {
     request_follow("POST", url, headers, Some(Body::Form(form))).await
 }
 
@@ -641,7 +649,7 @@ async fn direct_from_share_page(
     let direct = direct_from_page(&target, pwd)
         .await
         .ok_or_else(|| biz_err("分享已失效"))?;
-    Ok(direct_link_json_with_waf(&direct, name, size, now_ms() + 20 * 60 * 1000).await?)
+    direct_link_json_with_waf(&direct, name, size, now_ms() + 20 * 60 * 1000).await
 }
 
 // ── op 实现 ─────────────────────────────────────────────
@@ -681,458 +689,7 @@ fn extract_uid_vei(body: &str) -> Option<(String, String)> {
     Some((uid, vei))
 }
 
-/// "28.4 M" → 字节数（蓝奏列表 JSON 的 size 为格式化文本）。
-/// Server 端对应物见下方 `parse_meta_page_size` 注释对照表。
-pub fn parse_lanzou_size(s: &str) -> i64 {
-    let t = s.trim();
-    let num_end = t
-        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
-        .unwrap_or(t.len());
-    let num: f64 = t[..num_end].trim().parse().unwrap_or(0.0);
-    let mul: f64 = match t[num_end..].trim().to_uppercase().as_str() {
-        "B" => 1.0,
-        "K" | "KB" => 1024.0,
-        "M" | "MB" => 1024.0 * 1024.0,
-        "G" | "GB" => 1024.0 * 1024.0 * 1024.0,
-        "T" | "TB" => 1024.0 * 1024.0 * 1024.0 * 1024.0,
-        _ => 1.0,
-    };
-    (num * mul) as i64
-}
-
-/// 分享页 meta「文件大小：18.3 M」→ 字节数（Server `netdisk.rs`
-/// `lanzou_page_size` 的 Core 对应物，语义逐行对齐：g 开头 1024^3、
-/// k 开头 1024、其余一律 1024^2；结果 0 视为 None）。旧版分享页
-/// （分支 B 无密码页）不带 size 字段，靠该函数从 HTML 补齐。
-pub fn parse_meta_page_size(html: &str) -> Option<i64> {
-    const KEY: &str = "文件大小";
-    let idx = html.find(KEY)?;
-    let rest = &html[idx + KEY.len()..];
-    let rest = rest.trim_start_matches(|c: char| c == '：' || c == ':' || c.is_whitespace());
-    let num_end = rest
-        .find(|c: char| !c.is_ascii_digit() && c != '.')
-        .unwrap_or(rest.len());
-    let num: f64 = rest[..num_end].parse().ok()?;
-    let unit = rest[num_end..].trim_start().to_lowercase();
-    let mult: f64 = if unit.starts_with('g') {
-        1024.0 * 1024.0 * 1024.0
-    } else if unit.starts_with('k') {
-        1024.0
-    } else {
-        1024.0 * 1024.0
-    };
-    let bytes = (num * mult) as i64;
-    (bytes > 0).then_some(bytes)
-}
-
-/// POST doupload.php（task 语义见 comm.js：47 目录树 / 5 文件列表 /
-/// 22 文件分享链接）。uid 为空时 URL 不带 ?uid=（对齐 comm.js 各处）。
-async fn doupload(
-    cookie: &str,
-    uid: &str,
-    form: Vec<(&str, String)>,
-) -> Result<Value, (i32, String)> {
-    let url = if uid.is_empty() {
-        "https://pc.woozooo.com/doupload.php".to_string()
-    } else {
-        format!("https://pc.woozooo.com/doupload.php?uid={uid}")
-    };
-    let pairs: Vec<(String, String)> = form.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
-    let resp = post_form_follow(&url, &h_headers(cookie), pairs)
-        .await
-        .map_err(biz_err)?;
-    if !resp.is_ok() {
-        return Err(biz_err("目录列表请求失败"));
-    }
-    resp.json().map_err(biz_err)
-}
-
-async fn list_dir(req: &CloudReq) -> Result<CloudOut, (i32, String)> {
-    require_cred(req)?;
-    let path = req.param_str("path");
-    let page: i64 = req.param_str("cursor").parse().unwrap_or(1);
-    let cookie = req.cred_str("cookie");
-    // 框架页抽 uid + vei（改版后文件列表全走 AJAX，HTML 不再有文件行）。
-    let frame = get_follow(
-        "https://pc.woozooo.com/mydisk.php?item=files&action=index",
-        &h_headers(&cookie),
-    )
-    .await
-    .map_err(biz_err)?;
-    if !frame.is_ok() {
-        return Err(biz_err("目录列表请求失败"));
-    }
-    let Some((uid, vei)) = extract_uid_vei(&frame.body) else {
-        return Err(biz_err("目录列表请求失败"));
-    };
-    let folder_id = if path.is_empty() { "-1" } else { path.as_str() };
-    let mut files = Vec::new();
-    // 文件夹（task=47，不分页）；翻页时跳过避免跨页重复。
-    if page == 1 {
-        let folders = doupload(
-            &cookie,
-            &uid,
-            vec![
-                ("task", "47".to_string()),
-                ("folder_id", folder_id.to_string()),
-                ("vei", vei.clone()),
-            ],
-        )
-        .await?;
-        if let Some(arr) = folders.get("text").and_then(Value::as_array) {
-            for f in arr {
-                let id = jstr(f.get("fol_id"));
-                let name = html_unescape(&jstr(f.get("name"))).trim().to_string();
-                if id.is_empty() || name.is_empty() {
-                    continue;
-                }
-                files.push(file_json(&id, &name, true, 0, Some(&path), None, None));
-            }
-        }
-    }
-    // 文件（task=5，pg 翻页；info==0 表示还有下一页）。
-    let list = doupload(
-        &cookie,
-        &uid,
-        vec![
-            ("task", "5".to_string()),
-            ("folder_id", folder_id.to_string()),
-            ("pg", page.to_string()),
-            ("vei", vei),
-        ],
-    )
-    .await?;
-    if let Some(arr) = list.get("text").and_then(Value::as_array) {
-        for f in arr {
-            let id = jstr(f.get("id"));
-            let name = html_unescape(&jstr(f.get("name_all"))).trim().to_string();
-            if id.is_empty() {
-                continue;
-            }
-            // 只收音频扩展名；名称判后缀。
-            if !audio_ext_ok(&name) {
-                continue;
-            }
-            let size = parse_lanzou_size(&jstr(f.get("size")));
-            // token 存 'f:<id>'，直链时 task=22 换分享页链接（对齐
-            // direct_link 的 token 语义）。
-            let token = format!("f:{id}");
-            files.push(file_json(
-                &token,
-                &name,
-                false,
-                size,
-                Some(&path),
-                None,
-                Some(&token),
-            ));
-        }
-    }
-    // 蓝奏云 task=5 语义（对齐 comm.js）：info==0 还有下一页，info==1
-    // 已到最后一页——与直觉相反，判断不能写 != 0。
-    // 实测（2026-10-18）：请求页码超出范围时蓝奏云仍返回 info==0 且
-    // text 为空——此时必须停止，否则全盘遍历会无限翻页。空页判定用
-    // 原始 text 条数（files 已按音频扩展名过滤，不能反映真实空页）。
-    let raw_page_count = list
-        .get("text")
-        .and_then(Value::as_array)
-        .map_or(0, |a| a.len());
-    let has_next = list.get("info").and_then(Value::as_i64).unwrap_or(1) == 0 && raw_page_count > 0;
-    let next_cursor = if has_next {
-        Some((page + 1).to_string())
-    } else {
-        None
-    };
-    Ok(CloudOut::plain(list_result_json(files, next_cursor)))
-}
-
-/// 免登录免转存：每个文件解析出直链塞 token。
-async fn parse_share(req: &CloudReq) -> Result<CloudOut, (i32, String)> {
-    let info = pre_parse_share(req, "lanzou")?;
-    let share_url = if info.url.is_empty() {
-        req.param_str("url")
-    } else {
-        info.url.clone()
-    };
-    let pwd = req.param_str("pwd");
-    let files = resolve_share_page_files(&share_url, &pwd).await?;
-    if files.is_empty() {
-        return Err(biz_err("分享已失效"));
-    }
-    let share_id = if info.share_id.is_empty() {
-        share_url.clone()
-    } else {
-        info.share_id.clone()
-    };
-    let passcode = if pwd.is_empty() {
-        None
-    } else {
-        Some(pwd.as_str())
-    };
-    Ok(CloudOut::plain(share_parse_json(
-        "lanzou",
-        files,
-        Some(&share_id),
-        None,
-        passcode,
-        true,
-    )))
-}
-
-/// directPlayable=true，不支持转存（Dart 抛 UnsupportedError）。
-fn transfer_share() -> (i32, String) {
-    biz_err("该盘分享不支持转存")
-}
-
-/// 我的网盘文件：file.token 为 'f:<id>'（列表时写入，2026-10 改版 AJAX
-/// 列表不含分享链接）或旧数据的分享页地址。'f:' 前缀走 task=22 换分享
-/// 链接（需登录 cred）再解析直链；http 直通免登录。
-async fn direct_link(req: &CloudReq) -> Result<CloudOut, (i32, String)> {
-    let file = req.param_obj("file");
-    let name = jstr(file.get("name"));
-    let size = file.get("size").and_then(Value::as_i64).unwrap_or(0);
-    let token = jstr(file.get("token"));
-    if token.starts_with("http") {
-        return Ok(CloudOut::plain(
-            direct_from_share_page(&token, &name, size, "").await?,
-        ));
-    }
-    let file_id = token.strip_prefix("f:").unwrap_or(&token);
-    if file_id.is_empty() {
-        return Err(biz_err("直链获取失败"));
-    }
-    require_cred(req)?;
-    let j = doupload(
-        &req.cred_str("cookie"),
-        "",
-        vec![("task", "22".to_string()), ("file_id", file_id.to_string())],
-    )
-    .await?;
-    if j.get("zt").and_then(Value::as_i64) != Some(1) {
-        return Err(biz_err("直链获取失败"));
-    }
-    let info = j.get("info").cloned().unwrap_or(Value::Null);
-    let base = jstr(info.get("is_newd"));
-    let fid = jstr(info.get("f_id"));
-    if !base.starts_with("http") || fid.is_empty() {
-        return Err(biz_err("直链获取失败"));
-    }
-    let share_url = format!("{}/{}", base.trim_end_matches('/'), fid);
-    Ok(CloudOut::plain(
-        direct_from_share_page(&share_url, &name, size, &jstr(info.get("pwd"))).await?,
-    ))
-}
-
-/// 分享免转存直链：parseShareLink 时直链已塞 file.token；否则按分享页重解析。
-/// Dart getShareDirectLink 不使用凭据（免登录直链），空 cred 可解析。
-async fn share_direct_link(req: &CloudReq) -> Result<CloudOut, (i32, String)> {
-    let file = req.param_obj("file");
-    let share = req.param_obj("share");
-    let name = jstr(file.get("name"));
-    let size = file.get("size").and_then(Value::as_i64).unwrap_or(0);
-    let expire = now_ms() + 20 * 60 * 1000;
-    let token = jstr(file.get("token"));
-    if token.starts_with("http") {
-        return Ok(CloudOut::plain(
-            direct_link_json_with_waf(&token, &name, size, expire).await?,
-        ));
-    }
-    // token 是分享页地址 → 重新解析（分享密码回填）。
-    let pwd = jstr(share.get("passcode"));
-    let url = if !token.is_empty() {
-        token
-    } else {
-        jstr(share.get("shareId"))
-    };
-    let files = resolve_share_page_files(&url, &pwd).await?;
-    for f in &files {
-        let f_token = jstr(f.get("token"));
-        if f.get("name").and_then(Value::as_str) == Some(name.as_str())
-            && f_token.starts_with("http")
-        {
-            return Ok(CloudOut::plain(
-                direct_link_json_with_waf(&f_token, &name, size, expire).await?,
-            ));
-        }
-    }
-    Err(biz_err("分享已失效"))
-}
-
-pub async fn dispatch(req: &CloudReq) -> Result<CloudOut, (i32, String)> {
-    match req.op.as_str() {
-        "validate" => validate(req).await,
-        "list_dir" => list_dir(req).await,
-        // HTML 页面形态无检索接口。
-        "search_files" => Err(biz_err("该盘不支持文件搜索")),
-        "parse_share" => parse_share(req).await,
-        "transfer_share" => Err(transfer_share()),
-        "direct_link" => direct_link(req).await,
-        "share_direct_link" => share_direct_link(req).await,
-        _ => Err((400, "未知操作".to_string())),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn html_unescape_entities() {
-        assert_eq!(
-            html_unescape("a&amp;b&lt;c&gt;d&quot;e&#39;f&apos;g"),
-            "a&b<c>d\"e'f'g"
-        );
-        // 与 Dart 逐段 replaceAll 一致：&amp; 先还原，&lt; 再还原。
-        assert_eq!(html_unescape("&amp;lt;"), "<");
-    }
-
-    #[test]
-    fn acw_sc_v2_algorithm() {
-        // 浏览器执行挑战页 JS 的实测样本（2026-10）。
-        assert_eq!(
-            acw_sc_v2("388CB9CA1F823E5E9B1E5115A727DB455AA936A0").as_deref(),
-            Some("6ad54956f1916217a58daab9d554e2ccbc07a05c")
-        );
-        let challenge = format!(
-            "<html><script>var arg1='A';{}</script>",
-            "x".repeat(300) + "acw_sc__v2"
-        );
-        assert!(is_acw_challenge(&challenge));
-        assert!(!is_acw_challenge("short"));
-    }
-
-    #[test]
-    fn extract_verify_file_sign_sample() {
-        // 设备探针日志实拍验证页（2026-10，节选 data 行）。
-        let page = r#"<script> $.ajax({ type : 'post', url : 'ajax.php',
-            data : { 'file':'UDhWdV10U3cGIwZqB3xTfVN5A2JWb1NiASgGd11kVDdQN1Nh==','el':el,'sign':'AzIFZQ5qBWMFYFMzC2YCOwdvAjUHOQ==' },
-            dataType : 'json' }); </script>"#;
-        let (file, sign) = extract_verify_file_sign(page).unwrap();
-        assert_eq!(file, "UDhWdV10U3cGIwZqB3xTfVN5A2JWb1NiASgGd11kVDdQN1Nh==");
-        assert_eq!(sign, "AzIFZQ5qBWMFYFMzC2YCOwdvAjUHOQ==");
-        // 非验证页返回 None。
-        assert!(extract_verify_file_sign("<html>普通页</html>").is_none());
-    }
-
-    #[test]
-    fn headers_with_and_without_cookie() {
-        let h = h_headers("ylogin=abc");
-        assert_eq!(h[0].0, "User-Agent");
-        assert_eq!(h[1].1, "https://pc.woozooo.com/");
-        assert_eq!(h[2], ("Cookie".to_string(), "ylogin=abc".to_string()));
-        assert_eq!(h_headers("").len(), 2);
-    }
-
-    #[test]
-    fn uid_vei_extracted_from_frame() {
-        let body = "url : '/doupload.php?uid=5355434' data:{task:5, 'vei':'UFRRUwZUAQ0BA1NWAFo='}";
-        let (uid, vei) = extract_uid_vei(body).unwrap();
-        assert_eq!(uid, "5355434");
-        assert_eq!(vei, "UFRRUwZUAQ0BA1NWAFo=");
-        assert!(extract_uid_vei("no markers").is_none());
-    }
-
-    #[test]
-    fn lanzou_size_parsed() {
-        assert_eq!(parse_lanzou_size("28.4 M"), 29779558);
-        assert_eq!(parse_lanzou_size("3 KB"), 3072);
-        assert_eq!(parse_lanzou_size("512 B"), 512);
-        assert_eq!(parse_lanzou_size("1 G"), 1073741824);
-        assert_eq!(parse_lanzou_size("bad"), 0);
-        assert_eq!(parse_lanzou_size(""), 0);
-    }
-
-    #[test]
-    fn meta_page_size_parsed() {
-        // Server lanzou_page_size 语义对照（g/k/其余=M；B 也按 M 计——
-        // 逐行对齐不修正）。
-        let html = "<meta name=\"description\" content=\"文件大小：18.3 M\">";
-        assert_eq!(parse_meta_page_size(html), Some(19188940));
-        assert_eq!(
-            parse_meta_page_size("文件大小:2.5 G"),
-            Some((2.5 * 1024.0 * 1024.0 * 1024.0) as i64)
-        );
-        assert_eq!(parse_meta_page_size("文件大小：800 K"), Some(819200));
-        assert_eq!(parse_meta_page_size("文件大小：512 B"), Some(536870912));
-        assert_eq!(parse_meta_page_size("文件大小：0 M"), None);
-        assert_eq!(parse_meta_page_size("没有大小标注"), None);
-    }
-
-    #[test]
-    fn iframe_sub_links_filtered() {
-        let page = concat!(
-            "<iframe src=\"https://sub.lanzouw.com/file123.html\"></iframe>\n",
-            "<iframe src=\"//other.lanzoue.com/file456.htm\"></iframe>\n",
-            "<iframe src=\"https://ads.example.com/frame.htm\"></iframe>\n",
-            "<iframe src='/single.html'></iframe>",
-        );
-        assert_eq!(
-            iframe_sub_links(page),
-            vec![
-                "https://sub.lanzouw.com/file123.html".to_string(),
-                "https://other.lanzoue.com/file456.htm".to_string(),
-            ]
-        );
-    }
-
-    #[test]
-    fn share_sign_file_id_extracted() {
-        let page = concat!(
-            "var isngis = '';\n",
-            "var isngis = 'CG5WaA08UmMIAQQ7BjYFOVQ9BDNQOwc2';\n",
-            "url : 'https://apifile.woozooo.com/ajaxfile.php?file=324374513'",
-        );
-        assert_eq!(
-            extract_share_sign(page),
-            Some("CG5WaA08UmMIAQQ7BjYFOVQ9BDNQOwc2")
-        );
-        assert_eq!(extract_share_file_id(page), Some("324374513"));
-        // 空声明不匹配（长度 <20）。
-        assert!(extract_share_sign("var isngis = '';").is_none());
-        assert!(extract_share_file_id("no marker").is_none());
-    }
-
-    #[test]
-    fn page_title_strips_suffix() {
-        assert_eq!(
-            page_title("<html><title>Gray - 蓝奏云</title>"),
-            Some("Gray".to_string())
-        );
-        assert_eq!(
-            page_title("<TITLE>test&amp;demo</TITLE>"),
-            Some("test&demo".to_string())
-        );
-        assert_eq!(page_title("<title>   </title>"), None);
-        assert_eq!(page_title("no title"), None);
-    }
-
-    #[test]
-    fn audio_ext_filter() {
-        assert!(audio_ext_ok("a.MP3"));
-        assert!(audio_ext_ok("b.flac"));
-        assert!(!audio_ext_ok("c.txt"));
-        assert!(!audio_ext_ok("nodot"));
-        assert!(!audio_ext_ok("d."));
-    }
-
-    #[test]
-    fn redirect_resolution_and_host() {
-        assert_eq!(
-            resolve_url("https://a.com/x/y", "https://b.com/z"),
-            "https://b.com/z"
-        );
-        assert_eq!(
-            resolve_url("https://a.com/x/y", "//b.com/z"),
-            "https://b.com/z"
-        );
-        assert_eq!(
-            resolve_url("https://a.com/x/y", "/top"),
-            "https://a.com/top"
-        );
-        assert_eq!(
-            resolve_url("https://a.com/x/y?k=1", "c.mp3"),
-            "https://a.com/x/c.mp3"
-        );
-        assert_eq!(resolve_url("https://a.com", "c"), "https://a.com/c");
-    }
-}
+#[path = "lanzou_share_ops.rs"]
+mod share_ops;
+use share_ops::*;
+pub use share_ops::*;

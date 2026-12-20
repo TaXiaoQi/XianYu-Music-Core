@@ -1,4 +1,5 @@
 use super::types::{RemoteFileEntry, RemoteSourceCredentials};
+use crate::error::CoreError;
 use encoding_rs::GBK;
 use quick_xml::events::Event;
 use quick_xml::Reader;
@@ -25,14 +26,11 @@ pub fn shared_client() -> &'static Client {
     }
     static CLIENT: OnceLock<Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
-        Client::builder()
+        // SSRF 纵深：重定向目标做统一出站校验 + DNS pinning（WebDAV 属 lenient 档）
+        crate::security::ssrf::outbound_client_builder(false)
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(300))
             .pool_max_idle_per_host(4)
-            // SSRF 纵深：跳转目标做 IP 字面量校验，防 WebDAV 重定向到内网
-            .redirect(crate::security::ssrf::ip_literal_redirect_policy())
-            // DNS pinning：连接复用校验时刻已钉住的公网 IP，杜绝 rebinding TOCTOU
-            .dns_resolver(crate::security::ssrf::pinned_dns_resolver())
             .build()
             .expect("build webdav http client")
     })
@@ -237,7 +235,6 @@ fn auth_request(
     request: reqwest::RequestBuilder,
     source: &RemoteSourceCredentials,
 ) -> reqwest::RequestBuilder {
-    // 实现
     match source.username.as_deref() {
         Some(username) if !username.trim().is_empty() => {
             request.basic_auth(username.to_string(), source.password.clone())
@@ -302,8 +299,7 @@ fn href_to_remote_path(href: &str, source: &RemoteSourceCredentials) -> Option<S
 fn parse_propfind_response(
     xml: &str,
     source: &RemoteSourceCredentials,
-) -> Result<Vec<RemoteFileEntry>, String> {
-    // 实现
+) -> Result<Vec<RemoteFileEntry>, CoreError> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
 
@@ -367,7 +363,7 @@ fn parse_propfind_response(
                 current_tag.clear();
             }
             Ok(Event::Eof) => break,
-            Err(error) => return Err(error.to_string()),
+            Err(error) => return Err(CoreError::from(error.to_string())),
             _ => {}
         }
     }
@@ -379,7 +375,7 @@ pub async fn list_directory(
     client: &Client,
     source: &RemoteSourceCredentials,
     path: &str,
-) -> Result<Vec<RemoteFileEntry>, String> {
+) -> Result<Vec<RemoteFileEntry>, CoreError> {
     let method = Method::from_bytes(b"PROPFIND").map_err(|error| error.to_string())?;
     let mut headers = HeaderMap::new();
     headers.insert("Depth", HeaderValue::from_static("1"));
@@ -396,11 +392,11 @@ pub async fn list_directory(
 
     if !response.status().is_success() {
         // 带上实际请求 URL：便于区分「根目录配置错误」与「递归扫描中某个子目录 404」
-        return Err(format!(
+        return Err(CoreError::from(format!(
             "WebDAV 返回状态码 {}（PROPFIND {}）",
             response.status(),
             build_url(source, path)
-        ));
+        )));
     }
 
     let text = response.text().await.map_err(|error| error.to_string())?;
@@ -413,13 +409,13 @@ pub async fn list_directory(
 
 pub async fn collect_audio_files(
     source: &RemoteSourceCredentials,
-) -> Result<Vec<RemoteFileEntry>, String> {
+) -> Result<Vec<RemoteFileEntry>, CoreError> {
     let client = shared_client();
     let mut queue = VecDeque::from(["/".to_string()]);
     let mut files = Vec::new();
 
     while let Some(path) = queue.pop_front() {
-        for entry in list_directory(&client, source, &path).await? {
+        for entry in list_directory(client, source, &path).await? {
             if entry.is_dir {
                 queue.push_back(entry.remote_path);
             } else if supported_audio_extension(&entry.remote_path) {
@@ -431,16 +427,16 @@ pub async fn collect_audio_files(
     Ok(files)
 }
 
-pub async fn test_connection(source: &RemoteSourceCredentials) -> Result<(), String> {
+pub async fn test_connection(source: &RemoteSourceCredentials) -> Result<(), CoreError> {
     let client = shared_client();
-    list_directory(&client, source, "/").await?;
+    list_directory(client, source, "/").await?;
     Ok(())
 }
 
 pub async fn read_text_file(
     source: &RemoteSourceCredentials,
     path: &str,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, CoreError> {
     let client = shared_client();
     let response = auth_request(client.get(build_url(source, path)), source)
         .send()
@@ -451,7 +447,10 @@ pub async fn read_text_file(
         return Ok(None);
     }
     if !response.status().is_success() {
-        return Err(format!("WebDAV 返回状态码 {}", response.status()));
+        return Err(CoreError::from(format!(
+            "WebDAV 返回状态码 {}",
+            response.status()
+        )));
     }
 
     response
@@ -459,6 +458,7 @@ pub async fn read_text_file(
         .await
         .map(|bytes| Some(decode_text_bytes(&bytes)))
         .map_err(|error| error.to_string())
+        .map_err(CoreError::from)
 }
 
 /// 下载小文件到内存（目录封面图专用）：非 2xx / 超 max_bytes 均返回 None，
@@ -491,7 +491,7 @@ pub async fn download_file_to_path(
     remote_path: &str,
     target_path: &Path,
     mut on_progress: impl FnMut(u64, Option<u64>) + Send,
-) -> Result<(), String> {
+) -> Result<(), CoreError> {
     let client = shared_client();
     let existing_bytes = tokio::fs::metadata(target_path)
         .await
@@ -506,7 +506,10 @@ pub async fn download_file_to_path(
         .await
         .map_err(|error| error.to_string())?;
     if !response.status().is_success() {
-        return Err(format!("远程文件下载失败：{}", response.status()));
+        return Err(CoreError::from(format!(
+            "远程文件下载失败：{}",
+            response.status()
+        )));
     }
 
     let write_mode = choose_download_write_mode(existing_bytes, response.status());

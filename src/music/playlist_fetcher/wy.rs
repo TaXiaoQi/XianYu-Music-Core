@@ -1,3 +1,4 @@
+use crate::error::CoreError;
 // 歌单导入网易云平台实现：自前端 playlistImportWy.ts 移植（内置主链路）。
 
 use std::collections::HashSet;
@@ -93,7 +94,7 @@ fn get_wy_list_id(raw_id: &str) -> Option<String> {
 
 // ==================== 歌单详情主流程（对齐 getListDetailWy） ====================
 
-pub(super) async fn get_list_detail_wy(raw_id: &str) -> Result<PlaylistImportResult, String> {
+pub(super) async fn get_list_detail_wy(raw_id: &str) -> Result<PlaylistImportResult, CoreError> {
     // TS: const id = getWyListId(rawId); if (!id) return 空结果（null 与空串均为假值）
     let id = match get_wy_list_id(raw_id) {
         Some(id) if !id.is_empty() => id,
@@ -126,7 +127,10 @@ pub(super) async fn get_list_detail_wy(raw_id: &str) -> Result<PlaylistImportRes
             Some(v) if !v.is_null() => js_string(Some(v)),
             _ => "unknown".to_string(),
         };
-        return Err(format!("网易云歌单获取失败: code={}", code_display));
+        return Err(CoreError::from(format!(
+            "网易云歌单获取失败: code={}",
+            code_display
+        )));
     }
 
     // TS: if (!playlist) return 空结果
@@ -147,7 +151,7 @@ pub(super) async fn get_list_detail_wy(raw_id: &str) -> Result<PlaylistImportRes
         .unwrap_or(&empty_arr);
     let total = track_ids.len() as i64;
 
-    eprintln!(
+    log::warn!(
         "[playlist_fetcher] getListDetailWy: trackIds={}, tracks={}",
         total,
         tracks.len()
@@ -172,7 +176,7 @@ pub(super) async fn get_list_detail_wy(raw_id: &str) -> Result<PlaylistImportRes
         }
     }
 
-    eprintln!(
+    log::warn!(
         "[playlist_fetcher] getListDetailWy: already fetched={}, remaining={}",
         fetched_ids.len(),
         remaining_ids.len()
@@ -219,7 +223,7 @@ pub(super) async fn get_list_detail_wy(raw_id: &str) -> Result<PlaylistImportRes
 
 /// weapi 加密的 v3 歌曲详情批量请求：MAX_RETRY=2（共 3 次尝试），间隔 300ms。
 /// 全部尝试失败时抛错（对齐 TS throw）。
-async fn fetch_wy_music_detail_list(ids: &[String]) -> Result<Vec<PlaylistSong>, String> {
+async fn fetch_wy_music_detail_list(ids: &[String]) -> Result<Vec<PlaylistSong>, CoreError> {
     if ids.is_empty() {
         return Ok(Vec::new());
     }
@@ -273,7 +277,7 @@ async fn fetch_wy_music_detail_list(ids: &[String]) -> Result<Vec<PlaylistSong>,
                             }
                         }
                     }
-                    eprintln!(
+                    log::warn!(
                         "[playlist_fetcher] fetchWyMusicDetailList: requested={}, parsed={}, attempt={}",
                         ids.len(),
                         list.len(),
@@ -295,7 +299,7 @@ async fn fetch_wy_music_detail_list(ids: &[String]) -> Result<Vec<PlaylistSong>,
                         .take(200)
                         .collect::<String>(),
                 };
-                eprintln!(
+                log::warn!(
                     "[playlist_fetcher] fetchWyMusicDetailList: attempt={} code={}, body={}",
                     attempt + 1,
                     code_display,
@@ -305,12 +309,12 @@ async fn fetch_wy_music_detail_list(ids: &[String]) -> Result<Vec<PlaylistSong>,
                 last_error = format!("code={}", code_display);
             }
             Err(e) => {
-                eprintln!(
+                log::warn!(
                     "[playlist_fetcher] fetchWyMusicDetailList: attempt={} exception: {}",
                     attempt + 1,
                     e
                 );
-                last_error = e;
+                last_error = String::from(e);
             }
         }
 
@@ -320,7 +324,10 @@ async fn fetch_wy_music_detail_list(ids: &[String]) -> Result<Vec<PlaylistSong>,
     }
 
     // TS: throw new Error(`网易云歌曲详情获取失败: ${lastError?.message || 'unknown'}`)
-    Err(format!("网易云歌曲详情获取失败: {}", last_error))
+    Err(CoreError::from(format!(
+        "网易云歌曲详情获取失败: {}",
+        last_error
+    )))
 }
 
 // ==================== 单轨解析（对齐 parseWyTrack） ====================

@@ -238,7 +238,7 @@ fn parse_lrc_clock(src: &str) -> Option<(&str, u64)> {
     let min: u64 = rest[..colon].parse().ok()?;
     let rest = &rest[colon + 1..];
     // 秒读到下一个 `:` 或 `.`（取先出现者）；缺失分隔符时整行非法。
-    let sec_end = rest.find(|c| c == ':' || c == '.')?;
+    let sec_end = rest.find([':', '.'])?;
     if sec_end == 0 {
         return None;
     }
@@ -249,7 +249,7 @@ fn parse_lrc_clock(src: &str) -> Option<(&str, u64)> {
         .bytes()
         .take(3)
         .take_while(|b| b.is_ascii_digit())
-        .count() as usize;
+        .count();
     if ms_len == 0 {
         return None;
     }

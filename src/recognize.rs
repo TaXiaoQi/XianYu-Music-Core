@@ -6,6 +6,7 @@
 //! 本模块不依赖 WASAPI 系统音频捕获；`recognize_with_pcm` 接收由调用方
 //! （Flutter 从文件/麦克风等来源）解码得到的 8000Hz / 16bit / 单声道 PCM。
 
+use crate::error::CoreError;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,14 +19,12 @@ static RECOGNIZE_CANCELLED: AtomicBool = AtomicBool::new(false);
 // 标准 MD5 算法（RFC 1321），内置实现避免外部依赖。
 
 const S_TABLE: [u32; 64] = [
-    // 实现
     7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9,
     14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10, 15,
     21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
 ];
 
 const K_TABLE: [u32; 64] = [
-    // 实现
     0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
     0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
     0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
@@ -110,11 +109,9 @@ fn md5_compute(input: &[u8]) -> [u8; 16] {
     result
 }
 
-// ==================== 酷狗 Android 签名 ==================== // 实现
-
+// ==================== 酷狗 Android 签名 ====================
 /// Android 版签名盐值（标准版）
-const ANDROID_SALT: &str = "OIlwieks28dk2k092lksi2UIkp"; // 实现
-
+const ANDROID_SALT: &str = "OIlwieks28dk2k092lksi2UIkp";
 /// 生成设备 mid（运行时固定，由稳定种子计算得来）。
 /// 默认种子为 Core 版字符串；桌面端曾用不同种子
 /// （`xianyu-music-desktop-recognize-device-v1`），宿主可用
@@ -151,7 +148,7 @@ pub fn sign_android(params: &BTreeMap<String, String>, pcm: &[u8]) -> String {
     md5_hex(&input)
 }
 
-#[derive(Serialize)] // 实现
+#[derive(Serialize)]
 pub struct RecognizeResponse {
     // RecognizeResponse
     pub status: u16,
@@ -159,7 +156,7 @@ pub struct RecognizeResponse {
 }
 
 /// 取消正在进行的音频识别。
-pub fn cancel_recognize_system_audio() -> Result<(), String> {
+pub fn cancel_recognize_system_audio() -> Result<(), CoreError> {
     RECOGNIZE_CANCELLED.store(true, Ordering::SeqCst);
     Ok(())
 }
@@ -167,15 +164,15 @@ pub fn cancel_recognize_system_audio() -> Result<(), String> {
 /// 使用自定义 PCM 数据识别歌曲。
 ///
 /// 接收 8000Hz / 16bit / 单声道 PCM 字节流，直接调用酷狗指纹识别接口。
-pub async fn recognize_with_pcm(pcm: Vec<u8>) -> Result<RecognizeResponse, String> {
+pub async fn recognize_with_pcm(pcm: Vec<u8>) -> Result<RecognizeResponse, CoreError> {
     if pcm.is_empty() {
-        return Err("PCM 数据为空".to_string());
+        return Err(CoreError::from("PCM 数据为空".to_string()));
     }
     recognize_with_pcm_internal(&pcm).await
 }
 
 /// 内部核心逻辑：用 PCM 数据调用酷狗指纹识别接口。
-async fn recognize_with_pcm_internal(pcm: &[u8]) -> Result<RecognizeResponse, String> {
+async fn recognize_with_pcm_internal(pcm: &[u8]) -> Result<RecognizeResponse, CoreError> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|e| e.to_string())?;
@@ -210,16 +207,18 @@ async fn recognize_with_pcm_internal(pcm: &[u8]) -> Result<RecognizeResponse, St
     );
 
     let mut headers = reqwest::header::HeaderMap::new();
-    let insert =
-        |headers: &mut reqwest::header::HeaderMap, name: &str, value: &str| -> Result<(), String> {
-            headers.insert(
-                reqwest::header::HeaderName::from_bytes(name.as_bytes())
-                    .map_err(|e| format!("无效 header 名 {}: {}", name, e))?,
-                reqwest::header::HeaderValue::from_str(value)
-                    .map_err(|e| format!("无效 header 值 {}: {}", value, e))?,
-            );
-            Ok(())
-        };
+    let insert = |headers: &mut reqwest::header::HeaderMap,
+                  name: &str,
+                  value: &str|
+     -> Result<(), CoreError> {
+        headers.insert(
+            reqwest::header::HeaderName::from_bytes(name.as_bytes())
+                .map_err(|e| format!("无效 header 名 {}: {}", name, e))?,
+            reqwest::header::HeaderValue::from_str(value)
+                .map_err(|e| format!("无效 header 值 {}: {}", value, e))?,
+        );
+        Ok(())
+    };
     insert(&mut headers, "dfid", "-")?;
     insert(&mut headers, "clienttime", &clienttime.to_string())?;
     insert(&mut headers, "mid", &mid)?;
@@ -231,13 +230,10 @@ async fn recognize_with_pcm_internal(pcm: &[u8]) -> Result<RecognizeResponse, St
     insert(&mut headers, "content-type", "application/octet-stream")?;
 
     if RECOGNIZE_CANCELLED.load(Ordering::SeqCst) {
-        return Err("识别已取消".to_string());
+        return Err(CoreError::from("识别已取消".to_string()));
     }
 
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::limited(10))
-        // DNS pinning：连接复用校验时刻已钉住的公网 IP，杜绝 rebinding TOCTOU
-        .dns_resolver(crate::security::ssrf::pinned_dns_resolver())
+    let client = crate::security::ssrf::outbound_client_builder(true)
         .timeout(std::time::Duration::from_secs(30))
         .build()
         .map_err(|e| format!("构建 HTTP 客户端失败: {}", e))?;

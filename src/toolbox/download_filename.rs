@@ -1,13 +1,14 @@
 //! 下载文件名构建：模板命名、质量后缀、URL 扩展名推断与路径冲突消解。
 
 use super::*;
+use crate::error::CoreError;
 
 /// 在目标目录中解析非冲突文件路径；若文件已存在且不覆盖，自动追加 ` (1)`/` (2)`…。
 pub fn resolve_download_path(
     directory: String,
     file_name: String,
     overwrite_existing: bool,
-) -> Result<String, String> {
+) -> Result<String, CoreError> {
     let dir = path_validator::validate_path(&directory, None)?;
     let file_name = path_validator::sanitize_filename_component(&file_name)?;
     let direct = dir.join(&file_name);
@@ -165,8 +166,7 @@ pub fn resolve_download_full_path(
     file_name_style: String,
     overwrite_existing: bool,
     cek: Option<String>,
-) -> Result<String, String> {
-    // 实现
+) -> Result<String, CoreError> {
     let validated_dir = path_validator::validate_path(&directory, None)?;
     let directory = validated_dir.to_string_lossy().to_string();
     let file_name = build_download_filename(

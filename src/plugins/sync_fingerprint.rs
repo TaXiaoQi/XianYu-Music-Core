@@ -15,6 +15,7 @@
 //! `tests/core_fixtures.rs` 生成，期望值取自桌面 TS 实现现算的真实 hash），
 //! 桌面 vitest 与 Mobile/Watch Dart 测试消费同一份 fixture 防漂移。
 
+use crate::error::CoreError;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
@@ -58,9 +59,9 @@ pub fn has_http_source(source_url: &str, file_path: &str) -> bool {
 
 /// JSON 入参便捷封装（供桥接层调用）：
 /// `{"script": string, "userVars": {"k": "v", ...}}` → 内容指纹 hex。
-pub fn content_hash_from_json(json: &str) -> Result<String, String> {
-    let value: serde_json::Value =
-        serde_json::from_str(json).map_err(|e| format!("sync_fingerprint 入参 JSON 解析失败: {e}"))?;
+pub fn content_hash_from_json(json: &str) -> Result<String, CoreError> {
+    let value: serde_json::Value = serde_json::from_str(json)
+        .map_err(|e| format!("sync_fingerprint 入参 JSON 解析失败: {e}"))?;
     let script = value
         .get("script")
         .and_then(|v| v.as_str())
@@ -68,9 +69,7 @@ pub fn content_hash_from_json(json: &str) -> Result<String, String> {
     let mut user_vars = BTreeMap::new();
     if let Some(map) = value.get("userVars").and_then(|v| v.as_object()) {
         for (k, v) in map {
-            let v = v
-                .as_str()
-                .ok_or_else(|| format!("userVars.{k} 非字符串"))?;
+            let v = v.as_str().ok_or_else(|| format!("userVars.{k} 非字符串"))?;
             user_vars.insert(k.clone(), v.to_string());
         }
     }
@@ -141,10 +140,8 @@ mod tests {
         // 锁死 UTF-16 序下的具体值（Node 现算）
         assert_eq!(
             content_hash("", &astral),
-            content_hash_from_json(
-                r#"{"script":"","userVars":{"🎵key":"v1","�key":"v2"}}"#
-            )
-            .unwrap()
+            content_hash_from_json(r#"{"script":"","userVars":{"🎵key":"v1","�key":"v2"}}"#)
+                .unwrap()
         );
     }
 

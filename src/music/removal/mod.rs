@@ -1,3 +1,4 @@
+use crate::error::CoreError;
 // 曲库「移除」的共享实现：三档语义、移除计划、结果聚合，全部与平台无关。
 //
 // 设计边界（三端 Mobile / Desktop / Watch 共用）：
@@ -32,12 +33,12 @@ pub enum RemovalMode {
 }
 
 impl RemovalMode {
-    pub fn parse(raw: &str) -> Result<Self, String> {
+    pub fn parse(raw: &str) -> Result<Self, CoreError> {
         match raw {
             "hide_only" => Ok(Self::HideOnly),
             "move_to_trash" => Ok(Self::MoveToTrash),
             "delete_file" => Ok(Self::DeleteFile),
-            other => Err(format!("未知的移除方式: {other}")),
+            other => Err(CoreError::from(format!("未知的移除方式: {other}"))),
         }
     }
 
@@ -221,6 +222,10 @@ pub fn move_into_trash(trash_root: &Path, paths: &[String]) -> RemovalReport {
             report.push_fail(path, RemovalFailure::PlatformRequired);
             continue;
         }
+        if crate::security::path_validator::validate_path(path, None).is_err() {
+            report.push_fail(path, RemovalFailure::Other);
+            continue;
+        }
         match trash::move_in(trash_root, Path::new(path)) {
             Ok(entry) => report.push_ok(path, Some(entry.slot)),
             Err(failure) => report.push_fail(path, failure),
@@ -245,6 +250,11 @@ pub fn delete_files(paths: &[String]) -> RemovalReport {
     for path in paths {
         if !matches!(classify_path(path), RemovalLocator::RealPath) {
             report.push_fail(path, RemovalFailure::PlatformRequired);
+            continue;
+        }
+        if let Err(err) = crate::security::path_validator::validate_path(path, None) {
+            log::warn!("[removal] 拒绝非法删除路径: {err}");
+            report.push_fail(path, RemovalFailure::Other);
             continue;
         }
         let file = PathBuf::from(path);
@@ -276,12 +286,12 @@ pub fn delete_files(paths: &[String]) -> RemovalReport {
 }
 
 /// 从曲库隐去（记录级）。可直接复用 library 的出库实现。
-pub fn mark_hidden(conn: &Connection, paths: &[String]) -> Result<usize, String> {
+pub fn mark_hidden(conn: &Connection, paths: &[String]) -> Result<usize, CoreError> {
     crate::music::library::set_songs_user_excluded(conn, &[], paths)
 }
 
 /// 取消隐去（恢复到曲库）。
-pub fn unhide(conn: &Connection, paths: &[String]) -> Result<usize, String> {
+pub fn unhide(conn: &Connection, paths: &[String]) -> Result<usize, CoreError> {
     crate::music::library::set_songs_user_excluded(conn, paths, &[])
 }
 
@@ -290,11 +300,8 @@ mod tests {
     use super::*;
 
     fn temp_root(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "xianyu_removal_{}_{}",
-            tag,
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("xianyu_removal_{}_{}", tag, std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -408,7 +415,10 @@ mod tests {
 
     #[test]
     fn mode_parsing_is_strict() {
-        assert_eq!(RemovalMode::parse("hide_only").unwrap(), RemovalMode::HideOnly);
+        assert_eq!(
+            RemovalMode::parse("hide_only").unwrap(),
+            RemovalMode::HideOnly
+        );
         assert_eq!(
             RemovalMode::parse("delete_file").unwrap().mutates_disk(),
             true

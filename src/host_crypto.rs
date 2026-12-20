@@ -182,7 +182,10 @@ pub fn sha256_hex(text: &str) -> String {
 pub fn playlist_song_hash(path: Option<&str>, name: &str, artist: &str) -> String {
     match path {
         Some(p) if !p.is_empty() => format!("{:x}", md5::compute(p.as_bytes())),
-        _ => format!("{:x}", md5::compute(format!("{name}|{artist}|local").as_bytes())),
+        _ => format!(
+            "{:x}",
+            md5::compute(format!("{name}|{artist}|local").as_bytes())
+        ),
     }
 }
 

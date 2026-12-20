@@ -1,0 +1,4 @@
+# 标准 rustfmt 配置（与 CI `cargo fmt --check` 对齐）
+edition = "2021"
+max_width = 100
+newline_style = "Unix"
