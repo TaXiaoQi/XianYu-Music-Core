@@ -1,6 +1,6 @@
 use super::*;
 
-// ==================== 演唱者/和声标注（移植自桌面端 BakaMusic 体系） ====================
+// ==================== 演唱者/和声标注 ====================
 pub static CREDIT_LINE_RE: OnceLock<Regex> = OnceLock::new();
 pub static NON_SPEAKER_LABEL_RE: OnceLock<Regex> = OnceLock::new();
 pub static SPEAKER_PREFIX_RE: OnceLock<Regex> = OnceLock::new();
@@ -170,7 +170,7 @@ pub fn split_parenthetical_vocal(text: &str) -> Option<(String, String)> {
 
 /// 判断歌词是否呈现对唱/和声证据：
 /// 说话人前缀 >= 2 处且不破坏「前缀只在行首块出现」的豁免，或出现 >= 2 种不同的和声括注。
-/// 近似 BakaMusic 的"双歌手"门控——无对唱证据时不拆分括号与说话人前缀，避免误伤普通歌词。
+/// 双歌手门控：无对唱证据时不拆分括号与说话人前缀，避免误伤普通歌词。
 pub fn has_duet_vocal_evidence(lines: &[ParsedLine]) -> bool {
     let mut speaker_count = 0usize;
     let mut plain_row_seen = false;

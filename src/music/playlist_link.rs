@@ -13,8 +13,7 @@
 //!   排除集），normalize 内部整串匹配失败后再用抽出的第一条 URL 重试
 //!   （对齐桌面 parseLink 的「直接匹配 → 逐 URL 匹配」两段式）。
 //!
-//! 背景：部分插件（如 BakaMusic QQ[T]）的 URL 正则有缺陷，
-//! `playlist.html?id=...` 解析不出 ID（只有 `&id=` 才命中），直接传 URL
+//! 背景：部分插件的 URL 正则对 `playlist.html?id=...` 解析有缺陷，
 //! 会导致插件把链接当搜索词。插件普遍支持纯数字 ID（musicfree 标准协议）。
 //!
 //! 与 Dart 行为对齐说明：Dart 版无法识别时返回原串，这里以 `None` 表示

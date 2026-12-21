@@ -109,7 +109,7 @@ wavicle = { version = "0.1", default-features = false, features = ["decode"] }
 # 纯 Rust FLAC 编码（用于 audio_convert 无损格式互转，无需 FFmpeg）
 flacenc = "0.5"
 rusty_mp3 = "0.7"
-# 本地搜索归一化：NFKC/NFKD（全角半角、变音符）+ 繁转简（对齐 BakaMusic search-matcher）
+# 本地搜索归一化：NFKC/NFKD（全角半角、变音符）+ 繁转简
 unicode-normalization = "0.1"
 fast2s = "0.3"
 # 音频格式转换的目标采样率重采样（FftFixedIn，纯 Rust）

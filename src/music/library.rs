@@ -481,8 +481,7 @@ fn load_cached_songs_by_paths(
     Ok(songs)
 }
 
-/// 搜索归一化（对齐 BakaMusic search-matcher）：NFKC 全角→半角、转小写、
-/// NFKD 去变音符（é→e）、繁转简（周杰倫↔周杰伦 双向兼容）。
+/// 搜索归一化：NFKC 全角→半角、转小写、NFKD 去变音符（é→e）、繁转简。
 fn normalize_search_value(s: &str) -> String {
     let nfkc: String = s.chars().nfkc().collect();
     let no_accent: String = nfkc

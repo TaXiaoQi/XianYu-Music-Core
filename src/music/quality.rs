@@ -1,11 +1,7 @@
 //! 音质档位单点数据源：梯子顺序、别名、降级映射、尝试序列生成。
 //!
-//! 从三端实现统一抽取（行为以 Mobile `plugin_engine_quality.dart` 与
-//! Watch `plugin_engine.dart` / `baka_plugin_manager.dart` 为准）：
-//! - Mobile: `pluginQualityLadder` / `pluginQualityAliases` / `_mfQualityOrder`
-//!   / `_pluginMusicFreeNativeCandidates` / `baka_plugin_manager._legacyQuality`
-//! - Watch: `_qualityLadder` / `_qualityAliases` / `_qualityCandidates`
-//! 纯数据 + 纯函数，不做任何探测（probe）。
+//! 统一客户端侧插件音质档位定义与候选序列策略；纯数据 + 纯函数，
+//! 不做任何探测（probe）。
 
 /// 音质梯子（从低到高）。`mgg` 为内部规范键，传给插件前经
 /// [`quality_key_to_plugin_string`] 转成 `96k`。
@@ -69,11 +65,10 @@ pub const QUALITY_ALIASES: [(&str, &str); 36] = [
 /// 别名表中的 galaxy916→atmos_pro 在数组字面量外补齐（保持与 Dart 表逐项一致）。
 const EXTRA_ALIASES: [(&str, &str); 2] = [("galaxy916", "atmos_pro"), ("master", "master")];
 
-/// MusicFree 音质档位顺序（low/standard/high/super）。
+/// 插件通用音质档位顺序（low/standard/high/super）。
 pub const MF_QUALITY_ORDER: [&str; 4] = ["low", "standard", "high", "super"];
 
-/// 音质尝试策略（对应 Watch `baka_plugin_manager._qualityCandidates` 的
-/// fallback 参数：'lower' / 'higher' / 'pause'）。
+/// 音质尝试策略（fallback 参数：'lower' / 'higher' / 'pause'）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QualityFallbackPolicy {
     /// 从 preferred 向低档尝试（默认）。
@@ -164,8 +159,7 @@ pub fn is_lossless(q: &str) -> bool {
     }
 }
 
-/// 梯子排名 → MusicFree 档位（对齐 `_pluginQualityKeyToMfQuality`）。
-/// 未知键返回 `standard`。
+/// 梯子排名 → 插件通用档位（low/standard/high/super），未知键返回 `standard`。
 pub fn quality_key_to_mf_quality(q: &str) -> &'static str {
     match QUALITY_LADDER.iter().position(|&x| x == q) {
         None => "standard",
@@ -265,7 +259,7 @@ pub fn quality_candidates(
     native
 }
 
-/// 生成 MusicFree 档位尝试序列（对齐 Mobile `_pluginMusicFreeQualityCandidates`）：
+/// 生成插件通用档位尝试序列：
 /// - `Pause`：只含 preferred 映射出的 base 档；
 /// - 其余：base 档起向高遍历到底，再从 base 向低遍历。
 pub fn mf_quality_candidates(preferred: &str, policy: QualityFallbackPolicy) -> Vec<&'static str> {
@@ -289,10 +283,9 @@ pub fn mf_quality_candidates(preferred: &str, policy: QualityFallbackPolicy) -> 
     order
 }
 
-/// 生成 MusicFree 插件原生音质候选序列（纯函数，不做探测）。
-/// 对齐 Mobile `_pluginMusicFreeNativeCandidates`，与 Watch 版
-/// [`quality_candidates`] 的差异点：
-/// - 无损档位后插入 `super`（Dart `_pluginIsLossless` 分支）；
+/// 生成插件原生音质候选序列（纯函数，不做探测）。
+/// 与 [`quality_candidates`] 的差异点：
+/// - 无损档位后插入 `super`（无损判定分支）；
 /// - `declared_keys` 非空时对候选先经 [`normalize_quality_key`] 归一再与
 ///   声明键比对（因此 `super`/`96k` 等插件串也能命中声明表）；
 ///   过滤后为空则回退原序列；

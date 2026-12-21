@@ -32,7 +32,7 @@
 //! ## 两端已知差异（判定层面之外，端上各自保留）
 //!
 //! - 同名判定：Mobile 对两侧名字做 `stripInvisibleChars + trim` 归一
-//!   （BakaMusic 等插件在 name 里塞零宽字符规避审查），且排除内置插件
+//!   （防止插件在 name 里塞零宽字符规避审查），且排除内置插件
 //!   （`!s.isBuiltin`）；桌面为 `p.name === source.name` 精确匹配。
 //!   Core 提供 [`strip_invisible_chars`] + [`namesake_match`] 单点，
 //!   桌面端可选用归一判定（选择与 Mobile 一致的方案）。
