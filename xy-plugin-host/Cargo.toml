@@ -3,7 +3,7 @@ name = "xy-plugin-host"
 version = "0.1.0"
 description = "弦予音乐 QuickJS 音源插件宿主（QuickJS 引擎 + HTTP 桥 + Cookie/Storage 持久化 + SSRF 防护，服务端与客户端共用）"
 authors = ["lyc"]
-license = "LicenseRef-XianYu-SAL-1.0"
+license = "LicenseRef-XSAL-1.1"
 edition = "2021"
 repository = "https://github.com/TaXiaoQi/XianYu-Music-Core"
 

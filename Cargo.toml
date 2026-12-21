@@ -47,7 +47,7 @@ name = "xianyu_core"
 version = "0.1.0"
 description = "弦予音乐共享核心（多客户端复用的纯逻辑层，不依赖 Tauri / flutter_rust_bridge）"
 authors = ["lyc"]
-license = "LicenseRef-XianYu-SAL-1.0"
+license = "LicenseRef-XSAL-1.1"
 edition = "2021"
 repository = "https://github.com/TaXiaoQi/XianYu-Music-Core"
 
