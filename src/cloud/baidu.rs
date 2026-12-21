@@ -37,18 +37,11 @@ use super::{biz_err, pre_parse_share, require_cred};
 
 const APP_ID: &str = "250528";
 const SAVE_DIR: &str = "/apps/弦予音乐";
-// OAuth 凭据（pan.baidu.com/union 注册，与 Dart 侧 baidu_provider 一致）。
-// 构建时注入：本地 gitignored 的 .cargo/config.toml [env] 段提供
-// XIANYU_BAIDU_APPKEY / XIANYU_BAIDU_APPSECRET；未注入（CI/他人克隆）
-// 时保持占位符，密钥永不入 git。
-const OAUTH_CLIENT_ID: &str = match option_env!("XIANYU_BAIDU_APPKEY") {
-    Some(key) => key,
-    None => "__BAIDU_APPKEY__",
-};
-const OAUTH_CLIENT_SECRET: &str = match option_env!("XIANYU_BAIDU_APPSECRET") {
-    Some(secret) => secret,
-    None => "__BAIDU_APPSECRET__",
-};
+// 客户端不内置 OAuth 密钥：client_id / client_secret 绝不编译期嵌入二进制
+// （option_env! / 源码常量 / --dart-define 都会被提取）。code→token 与
+// refresh_token 续期应由服务端完成；仅当调用方在运行时通过环境变量提供
+// XIANYU_BAIDU_APPKEY / XIANYU_BAIDU_APPSECRET 时才允许刷新（移动端不提供，
+// 直接返回明确的重新绑定提示）。
 // 统一移动 UA：百度网页会话与创建环境 UA 绑定——移动端 WebView（安卓
 // UA）种的 Cookie 用桌面 UA 请求会判定会话无效（/disk/main 302 循环、
 // api/list errno=-6）；实测移动 UA 对 WebView 与电脑浏览器种的 Cookie
@@ -111,14 +104,22 @@ async fn access_token(cred: &Value) -> Result<(String, Option<Value>), (i32, Str
     if refresh_token.is_empty() {
         return Err(biz_err("登录凭据缺失，请重新绑定"));
     }
+    // 运行时环境变量（不编译期嵌入二进制）；移动端不设置 → 明确提示重新绑定。
+    let client_id = std::env::var("XIANYU_BAIDU_APPKEY").unwrap_or_default();
+    let client_secret = std::env::var("XIANYU_BAIDU_APPSECRET").unwrap_or_default();
+    if client_id.is_empty() || client_secret.is_empty() {
+        return Err(biz_err(
+            "百度授权已过期，请重新绑定（客户端不内置 OAuth 续期密钥）",
+        ));
+    }
     // 百度 OAuth token 接口只从 URL query 取参：POST form body 里的
     // grant_type 会被无视，报 unsupported_grant_type（与 Dart 侧登录
     // 交换同款问题，2026-10-29 实测）。参数全部拼 query 走 GET。
     let q = format!(
         "grant_type=refresh_token&refresh_token={}&client_id={}&client_secret={}",
         http::url_encode(&refresh_token),
-        http::url_encode(OAUTH_CLIENT_ID),
-        http::url_encode(OAUTH_CLIENT_SECRET),
+        http::url_encode(&client_id),
+        http::url_encode(&client_secret),
     );
     let resp = http::get(
         &format!("https://openapi.baidu.com/oauth/2.0/token?{q}"),
