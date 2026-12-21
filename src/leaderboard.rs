@@ -55,7 +55,6 @@ fn normalize_entry(raw: &Value, viewer_ciyuanxi_id: Option<&str>) -> Option<Valu
     ))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn json_entry(
     rank: i64,
     username: String,

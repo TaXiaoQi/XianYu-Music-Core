@@ -681,7 +681,7 @@ pub fn random_tx_guid() -> String {
     for _ in 0..32 {
         s.push(
             char::from_digit((state % 16) as u32, 16)
-                .unwrap()
+                .expect("state % 16 always fits radix 16")
                 .to_ascii_uppercase(),
         );
         state = state
@@ -695,10 +695,12 @@ pub fn random_tx_guid() -> String {
 fn random_tx_wid() -> String {
     let mut state = chrono_like_random().wrapping_mul(76263).wrapping_add(17);
     let mut s = String::with_capacity(19);
-    s.push(char::from_digit(1 + (state % 9) as u32, 10).unwrap());
+    s.push(
+        char::from_digit(1 + (state % 9) as u32, 10).expect("1 + state % 9 always fits radix 10"),
+    );
     while s.len() < 19 {
         state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
-        s.push(char::from_digit((state % 10) as u32, 10).unwrap());
+        s.push(char::from_digit((state % 10) as u32, 10).expect("state % 10 always fits radix 10"));
     }
     s
 }

@@ -20,7 +20,7 @@ macro_rules! lazy_re {
     ($getter:ident, $pattern:literal) => {
         fn $getter() -> &'static Regex {
             static RE: OnceLock<Regex> = OnceLock::new();
-            RE.get_or_init(|| Regex::new($pattern).unwrap())
+            RE.get_or_init(|| Regex::new($pattern).expect("内置静态正则必须可编译"))
         }
     };
 }
@@ -166,7 +166,7 @@ fn first_truthy<'a>(vals: &[Option<&'a Value>]) -> Option<&'a Value> {
 fn now_millis() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .unwrap()
+        .unwrap_or_default()
         .as_millis() as i64
 }
 

@@ -135,15 +135,8 @@ pub fn normalize_quality_key(raw: &str) -> Option<&'static str> {
     if normalized.is_empty() {
         return None;
     }
-    if QUALITY_LADDER.contains(&normalized.as_str()) {
-        // 所有梯子键均为 'static 字面量，可安全提升生命周期
-        return Some(
-            QUALITY_LADDER
-                .iter()
-                .find(|k| **k == normalized)
-                .copied()
-                .unwrap(),
-        );
+    if let Some(found) = QUALITY_LADDER.iter().find(|k| **k == normalized) {
+        return Some(*found);
     }
     quality_aliases()
         .iter()

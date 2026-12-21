@@ -64,7 +64,10 @@ pub fn looks_like_non_romaji_english_latin_text(text: &str) -> bool {
         .count();
 
     if CONTRACTION_RE
-        .get_or_init(|| Regex::new(r"(?i)\b(i'm|you're|we're|it's|i'll|don't|can't)\b").unwrap())
+        .get_or_init(|| {
+            Regex::new(r"(?i)\b(i'm|you're|we're|it's|i'll|don't|can't)\b")
+                .expect("内置静态正则必须可编译")
+        })
         .is_match(text)
     {
         return true;
@@ -75,14 +78,14 @@ pub fn looks_like_non_romaji_english_latin_text(text: &str) -> bool {
     }
 
     if ENGLISH_DIGRAPH_RE
-        .get_or_init(|| Regex::new(r"(th|gh|ph|wh|ck|ee|oo)").unwrap())
+        .get_or_init(|| Regex::new(r"(th|gh|ph|wh|ck|ee|oo)").expect("内置静态正则必须可编译"))
         .is_match(&lower)
     {
         return romanization < 0.52 || hint_matches > 0;
     }
 
     if ENGLISH_CONSONANT_RE
-        .get_or_init(|| Regex::new(r"(str|scr|dr|st|mp?t)").unwrap())
+        .get_or_init(|| Regex::new(r"(str|scr|dr|st|mp?t)").expect("内置静态正则必须可编译"))
         .is_match(&lower)
     {
         return romanization < 0.52 || hint_matches > 0;
@@ -121,7 +124,10 @@ pub fn score_englishness(text: &str) -> f64 {
         .filter(|token| english_hint_words.contains(&token.as_str()))
         .count() as f64;
     let contraction_bonus = if CONTRACTION_RE
-        .get_or_init(|| Regex::new(r"(?i)\b(i'm|you're|we're|it's|i'll|don't|can't)\b").unwrap())
+        .get_or_init(|| {
+            Regex::new(r"(?i)\b(i'm|you're|we're|it's|i'll|don't|can't)\b")
+                .expect("内置静态正则必须可编译")
+        })
         .is_match(text)
     {
         0.15
@@ -145,7 +151,7 @@ pub fn score_romanized_latin_text(text: &str) -> f64 {
 
     let roman_re = ROMANIZATION_RE.get_or_init(|| Regex::new(
         r"(?i)(shi|chi|tsu?|kyo|ryo|ryu|nya|hya|gya|sha|sya|jya|ja|yeo|gye|sarang|geudae|uri|nani|kimo|kimi|watashi|boku|anata|kara|made|desu|xiang|zh|ch|sh|ang|eng|ing|ong|iao|ian|uan|uang|yuan|yin|ying|xin|meng)",
-    ).unwrap());
+    ).expect("内置静态正则必须可编译"));
     let roman_pattern_ratio = tokens
         .iter()
         .filter(|token| roman_re.is_match(token))

@@ -50,9 +50,15 @@ const AUDIOSTREAM_USAGE_MUSIC: c_int = 1;
 /// 写回调返回值：缓冲内容有效（欠载部分自行补零，不使用 INVALID 路径）。
 const AUDIO_DATA_CALLBACK_RESULT_VALID: c_int = 0;
 
-#[allow(non_camel_case_types)]
+#[allow(
+    non_camel_case_types,
+    reason = "OHAudio C FFI 句柄类型名保持与 NDK 头文件一致"
+)]
 type OH_AudioStreamBuilder = std::os::raw::c_void;
-#[allow(non_camel_case_types)]
+#[allow(
+    non_camel_case_types,
+    reason = "OHAudio C FFI 句柄类型名保持与 NDK 头文件一致"
+)]
 type OH_AudioRenderer = std::os::raw::c_void;
 type OhosWriteDataCallback = unsafe extern "C" fn(
     renderer: *mut OH_AudioRenderer,

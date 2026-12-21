@@ -125,7 +125,6 @@ impl CloudOut {
 }
 
 /// CloudFile 序列化（对齐 CloudFile.toJson：isDir/parentId 驼峰键）。
-#[allow(clippy::too_many_arguments)]
 pub fn file_json(
     id: &str,
     name: &str,

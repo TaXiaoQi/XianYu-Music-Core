@@ -26,10 +26,16 @@ pub struct MediaRegistry {
 }
 
 impl MediaRegistry {
-    pub fn new(client: reqwest::Client) -> Self {
+    /// 为兼容旧调用签名保留 `_client` 参数；出站透传一律使用 DLNA 播放作用域的
+    /// 加固客户端（自定义裸客户端可能缺少重定向/解析策略）。
+    pub fn new(_client: reqwest::Client) -> Self {
+        Self::with_hardened_client()
+    }
+
+    fn with_hardened_client() -> Self {
         Self {
             inner: Mutex::new(HashMap::new()),
-            client,
+            client: super::security::media_client(),
         }
     }
 
@@ -37,7 +43,7 @@ impl MediaRegistry {
     pub fn create(&self, payload: MediaPayload) -> String {
         let token = new_token();
         let now = now_ms();
-        self.inner.lock().unwrap().insert(
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).insert(
             token.clone(),
             RegistryEntry {
                 payload,
@@ -49,7 +55,12 @@ impl MediaRegistry {
 
     /// 原位更新 token 的上游（TTL 续投热替换，不换 token）。
     pub fn update(&self, token: &str, payload: MediaPayload) -> bool {
-        if let Some(entry) = self.inner.lock().unwrap().get_mut(token) {
+        if let Some(entry) = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(token)
+        {
             entry.payload = payload;
             entry.created_at_ms = now_ms();
             true
@@ -59,12 +70,16 @@ impl MediaRegistry {
     }
 
     pub fn get(&self, token: &str) -> Option<RegistryEntry> {
-        self.inner.lock().unwrap().get(token).cloned()
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(token)
+            .cloned()
     }
 
     /// 按创建时间淘汰（上限 256 条，防长期运行膨胀）。
     pub fn evict_old(&self, keep: usize) {
-        let mut map = self.inner.lock().unwrap();
+        let mut map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if map.len() <= keep {
             return;
         }
@@ -87,7 +102,7 @@ impl MediaRegistry {
 
 impl Default for MediaRegistry {
     fn default() -> Self {
-        Self::new(reqwest::Client::new())
+        Self::with_hardened_client()
     }
 }
 
@@ -148,7 +163,7 @@ fn simple_response(
         Response::builder()
             .status(StatusCode::INTERNAL_SERVER_ERROR)
             .body(Body::empty())
-            .unwrap()
+            .expect("static HTTP response status and headers are valid")
     })
 }
 
@@ -222,11 +237,15 @@ pub async fn serve_cover(
 }
 
 async fn serve_local_cover(path: &str) -> Response {
-    let bytes = match tokio::fs::read(path).await {
+    let path = match crate::security::path_validator::validate_path(path, None) {
+        Ok(p) => p,
+        Err(_) => return error_response(StatusCode::NOT_FOUND, "cover not found"),
+    };
+    let bytes = match tokio::fs::read(&path).await {
         Ok(b) => b,
         Err(e) => return error_response(StatusCode::NOT_FOUND, &format!("cover open failed: {e}")),
     };
-    let lower = path.to_ascii_lowercase();
+    let lower = path.to_string_lossy().to_ascii_lowercase();
     let content_type = if lower.ends_with(".png") {
         "image/png"
     } else if lower.ends_with(".webp") {
@@ -253,6 +272,9 @@ async fn serve_remote_cover(
     url: &str,
     headers: &BTreeMap<String, String>,
 ) -> Response {
+    if let Err(e) = super::security::validate_media_url(url).await {
+        return error_response(StatusCode::BAD_GATEWAY, &format!("cover url blocked: {e}"));
+    }
     let client = registry.client_for_remote();
     let mut req = client.get(url);
     for (k, v) in headers {
@@ -289,7 +311,10 @@ async fn serve_remote_cover(
 }
 
 async fn serve_local_file(path: &str, headers: &HeaderMap) -> Response {
-    let path = path.to_string();
+    let path = match crate::security::path_validator::validate_path(path, None) {
+        Ok(p) => p,
+        Err(_) => return error_response(StatusCode::NOT_FOUND, "file not found"),
+    };
     let meta = match tokio::fs::metadata(&path).await {
         Ok(m) if m.is_file() => m,
         _ => return error_response(StatusCode::NOT_FOUND, "file not found"),
@@ -367,6 +392,12 @@ async fn serve_remote(
     upstream_headers: &BTreeMap<String, String>,
     client_headers: &HeaderMap,
 ) -> Response {
+    if let Err(e) = super::security::validate_media_url(url).await {
+        return error_response(
+            StatusCode::BAD_GATEWAY,
+            &format!("upstream url blocked: {e}"),
+        );
+    }
     let mut req = client.get(url);
     for (k, v) in upstream_headers {
         if let (Ok(name), Ok(val)) = (
@@ -441,7 +472,7 @@ mod tests {
 
     #[test]
     fn registry_create_update_get() {
-        let reg = MediaRegistry::new(reqwest::Client::new());
+        let reg = MediaRegistry::default();
         let t = reg.create(MediaPayload::LocalFile {
             path: "/a.mp3".into(),
         });
@@ -460,5 +491,52 @@ mod tests {
             }
         }
         assert!(!reg.update("nope", MediaPayload::LocalFile { path: "/x".into() }));
+    }
+
+    #[tokio::test]
+    async fn serve_remote_rejects_metadata_before_network() {
+        let resp = serve_remote(
+            &super::super::security::media_client(),
+            "http://169.254.169.254/latest/meta-data/",
+            &BTreeMap::new(),
+            &HeaderMap::new(),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+        let cover = serve_remote_cover(
+            &Arc::new(MediaRegistry::default()),
+            "http://100.100.100.200/latest/meta-data/",
+            &BTreeMap::new(),
+        )
+        .await;
+        assert_eq!(cover.status(), StatusCode::BAD_GATEWAY);
+    }
+
+    #[tokio::test]
+    async fn local_file_serving_validates_path_and_range() {
+        let base = std::env::temp_dir().join(format!("xy_dlna_local_{}", std::process::id()));
+        let _ = tokio::fs::create_dir_all(&base).await;
+        let file = base.join("song.mp3");
+        if tokio::fs::write(&file, b"0123456789").await.is_err() {
+            return;
+        }
+        let path = file.to_string_lossy().to_string();
+        let ok = serve_local_file(&path, &HeaderMap::new()).await;
+        assert_eq!(ok.status(), StatusCode::OK);
+
+        let mut h = HeaderMap::new();
+        if let Ok(v) = "bytes=2-5".parse() {
+            h.insert("range", v);
+        }
+        let partial = serve_local_file(&path, &h).await;
+        assert_eq!(partial.status(), StatusCode::PARTIAL_CONTENT);
+
+        let ssh = base.join(".ssh").join("id_rsa");
+        let blocked = serve_local_file(&ssh.to_string_lossy(), &HeaderMap::new()).await;
+        assert_eq!(blocked.status(), StatusCode::NOT_FOUND);
+        let traversal = base.join("..").join("secret.mp3");
+        let blocked = serve_local_file(&traversal.to_string_lossy(), &HeaderMap::new()).await;
+        assert_eq!(blocked.status(), StatusCode::NOT_FOUND);
+        let _ = tokio::fs::remove_dir_all(&base).await;
     }
 }

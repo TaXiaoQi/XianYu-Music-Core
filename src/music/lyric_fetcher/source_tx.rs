@@ -17,9 +17,10 @@ static TX_WORD_EXTRACT_RE: OnceLock<Regex> = OnceLock::new();
 // ==================== TX (QQ Music) Lyric Fetching ====================
 
 fn tx_remove_tag(s: &str) -> String {
-    let re1 =
-        TX_LYRIC_CONTENT_OPEN_RE.get_or_init(|| Regex::new(r#"^[\S\s]*?LyricContent=""#).unwrap());
-    let re2 = TX_LYRIC_CONTENT_CLOSE_RE.get_or_init(|| Regex::new(r#""/>[\S\s]*$"#).unwrap());
+    let re1 = TX_LYRIC_CONTENT_OPEN_RE
+        .get_or_init(|| Regex::new(r#"^[\S\s]*?LyricContent=""#).expect("内置静态正则必须可编译"));
+    let re2 = TX_LYRIC_CONTENT_CLOSE_RE
+        .get_or_init(|| Regex::new(r#""/>[\S\s]*$"#).expect("内置静态正则必须可编译"));
     re2.replace_all(&re1.replace_all(s, ""), "").to_string()
 }
 
@@ -29,13 +30,16 @@ fn tx_parse_lyric(lrc: &str) -> (String, String) {
         return (String::new(), String::new());
     }
 
-    let line_time_re = TX_LINE_TIME_RE.get_or_init(|| Regex::new(r"^\[(\d+),\d+]").unwrap());
-    let line_time2_re = TX_LINE_TIME2_RE.get_or_init(|| Regex::new(r"^\[([\d:.]+)]").unwrap());
-    let word_time_all_re =
-        TX_WORD_TIME_GROUP_RE.get_or_init(|| Regex::new(r"(\(\d+,\d+\))").unwrap());
-    let word_time_re = TX_WORD_TIME_RE.get_or_init(|| Regex::new(r"\(\d+,\d+\)").unwrap());
-    let word_extract_re =
-        TX_WORD_EXTRACT_RE.get_or_init(|| Regex::new(r"\((\d+),(\d+)\)").unwrap());
+    let line_time_re = TX_LINE_TIME_RE
+        .get_or_init(|| Regex::new(r"^\[(\d+),\d+]").expect("内置静态正则必须可编译"));
+    let line_time2_re = TX_LINE_TIME2_RE
+        .get_or_init(|| Regex::new(r"^\[([\d:.]+)]").expect("内置静态正则必须可编译"));
+    let word_time_all_re = TX_WORD_TIME_GROUP_RE
+        .get_or_init(|| Regex::new(r"(\(\d+,\d+\))").expect("内置静态正则必须可编译"));
+    let word_time_re =
+        TX_WORD_TIME_RE.get_or_init(|| Regex::new(r"\(\d+,\d+\)").expect("内置静态正则必须可编译"));
+    let word_extract_re = TX_WORD_EXTRACT_RE
+        .get_or_init(|| Regex::new(r"\((\d+),(\d+)\)").expect("内置静态正则必须可编译"));
 
     let mut lxlrc_lines: Vec<String> = Vec::new();
     let mut lrc_lines: Vec<String> = Vec::new();
@@ -106,8 +110,10 @@ fn tx_parse_rlyric(lrc: &str) -> String {
         return String::new();
     }
 
-    let line_time_re = TX_LINE_TIME_RE.get_or_init(|| Regex::new(r"^\[(\d+),\d+]").unwrap());
-    let word_time_all_re = TX_WORD_TIME_RE.get_or_init(|| Regex::new(r"\(\d+,\d+\)").unwrap());
+    let line_time_re = TX_LINE_TIME_RE
+        .get_or_init(|| Regex::new(r"^\[(\d+),\d+]").expect("内置静态正则必须可编译"));
+    let word_time_all_re =
+        TX_WORD_TIME_RE.get_or_init(|| Regex::new(r"\(\d+,\d+\)").expect("内置静态正则必须可编译"));
     let mut lrc_lines: Vec<String> = Vec::new();
 
     for raw_line in lrc.split('\n') {
@@ -150,7 +156,8 @@ fn tx_get_intv(interval: &str) -> u64 {
 }
 
 fn tx_fix_rlrc_time_tag(rlrc: &str, lrc: &str) -> String {
-    let line_time2_re = TX_LINE_TIME2_RE.get_or_init(|| Regex::new(r"^\[([\d:.]+)]").unwrap());
+    let line_time2_re = TX_LINE_TIME2_RE
+        .get_or_init(|| Regex::new(r"^\[([\d:.]+)]").expect("内置静态正则必须可编译"));
     let rlrc_lines: Vec<&str> = rlrc.split('\n').collect();
     let mut lrc_lines: Vec<&str> = lrc.split('\n').collect();
     let mut new_lrc: Vec<String> = Vec::new();
@@ -178,7 +185,8 @@ fn tx_fix_rlrc_time_tag(rlrc: &str, lrc: &str) -> String {
 }
 
 fn tx_fix_tlrc_time_tag(tlrc: &str, lrc: &str) -> String {
-    let line_time2_re = TX_LINE_TIME2_RE.get_or_init(|| Regex::new(r"^\[([\d:.]+)]").unwrap());
+    let line_time2_re = TX_LINE_TIME2_RE
+        .get_or_init(|| Regex::new(r"^\[([\d:.]+)]").expect("内置静态正则必须可编译"));
     let tlrc_lines: Vec<&str> = tlrc.split('\n').collect();
     let mut lrc_lines: Vec<&str> = lrc.split('\n').collect();
     let mut new_lrc: Vec<String> = Vec::new();

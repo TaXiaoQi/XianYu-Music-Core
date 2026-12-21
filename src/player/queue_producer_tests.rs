@@ -52,7 +52,7 @@ fn drain_all(p: &mut QueueProducer) -> Vec<f32> {
 #[test]
 fn splices_next_without_gap() {
     let slot = new_next_slot();
-    *slot.lock().unwrap() = Some(prepared(2.0, 40, 2, 44100, 1234));
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(prepared(2.0, 40, 2, 44100, 1234));
     let transition = Arc::new(TransitionState::new());
     let mut p = QueueProducer::new(
         Box::new(ConstProducer::new(60, 2, 1.0)),
@@ -104,8 +104,8 @@ fn cancelled_next_is_ignored() {
         slot.clone(),
         transition.clone(),
     );
-    *slot.lock().unwrap() = Some(prepared(9.0, 20, 2, 44100, 100));
-    *slot.lock().unwrap() = None; // 取消
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(prepared(9.0, 20, 2, 44100, 100));
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = None; // 取消
     let out = drain_all(&mut p);
     assert_eq!(out.len(), 40, "取消后不应拼接");
     assert_eq!(transition.seq.load(Ordering::Relaxed), 0);
@@ -131,14 +131,14 @@ fn seek_after_splice_targets_new_source() {
             None
         }
         fn try_seek(&mut self, pos: Duration) -> Result<(), CoreError> {
-            *self.last.lock().unwrap() = Some(pos.as_millis() as u64);
+            *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Some(pos.as_millis() as u64);
             Ok(())
         }
     }
 
     let last = Arc::new(Mutex::new(None));
     let slot = new_next_slot();
-    *slot.lock().unwrap() = Some(PreparedSource {
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(PreparedSource {
         producer: Box::new(SeekRecorder { last: last.clone() }),
         sample_rate: 44100,
         channels: 2,
@@ -156,7 +156,7 @@ fn seek_after_splice_targets_new_source() {
     assert!(p.produce(16).is_none(), "当前曲立即 EOF，应拼上下一首");
     // 拼接后 seek 应落到新源
     p.try_seek(Duration::from_millis(500)).unwrap();
-    assert_eq!(*last.lock().unwrap(), Some(500));
+    assert_eq!(*last.lock().unwrap_or_else(|e| e.into_inner()), Some(500));
 }
 
 #[test]
@@ -164,7 +164,7 @@ fn crossfade_follows_equal_power_curve() {
     // A=1.0（1 秒）与 B=0.0（1 秒）交叉 200ms：尾段应按 cos 曲线从 1 降到 0，
     // 中点 ≈ cos45° = 0.707；B 的首段被混音吃掉，所以总长比两段之和少 200。
     let slot = new_next_slot();
-    *slot.lock().unwrap() = Some(PreparedSource {
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(PreparedSource {
         producer: Box::new(ConstProducer::new(1000, 2, 0.0)),
         sample_rate: 1000,
         channels: 2,
@@ -219,7 +219,7 @@ fn crossfade_handles_current_ending_inside_window() {
     // A 在交叉窗内提前结束（尾段判定有块粒度误差时会落到这条路径）：
     // 要求不丢样本、不重复计过渡，接缝处直接续上 B。
     let slot = new_next_slot();
-    *slot.lock().unwrap() = Some(PreparedSource {
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(PreparedSource {
         producer: Box::new(ConstProducer::new(1000, 2, 2.0)),
         sample_rate: 1000,
         channels: 2,
@@ -256,7 +256,7 @@ fn splice_resets_frame_counter_so_next_crossfade_waits() {
     // 会立刻把 C 交叉混进来（B 才刚开头就被换掉）。
     let slot = new_next_slot();
     let b_frames = 1000usize;
-    *slot.lock().unwrap() = Some(PreparedSource {
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(PreparedSource {
         producer: Box::new(ConstProducer::new(b_frames, 2, 2.0)),
         sample_rate: 1000,
         channels: 2,
@@ -281,7 +281,7 @@ fn splice_resets_frame_counter_so_next_crossfade_waits() {
     }
     assert_eq!(transition.seq.load(Ordering::Relaxed), 1, "应已拼接到 B");
     // 现在槽里放 C，并继续产出：B 才播到开头，不该立刻把 C 混进来
-    *slot.lock().unwrap() = Some(PreparedSource {
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(PreparedSource {
         producer: Box::new(ConstProducer::new(1000, 2, 3.0)),
         sample_rate: 1000,
         channels: 2,
@@ -305,7 +305,7 @@ fn seek_aborts_pending_crossfade_and_returns_next() {
     // 已取出的下一首要退回槽里；并且向后 seek 后不能因为"帧计数还停在旧位置"
     // 而立刻又进入交叉。
     let slot = new_next_slot();
-    *slot.lock().unwrap() = Some(PreparedSource {
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(PreparedSource {
         producer: Box::new(ConstProducer::new(500, 2, 2.0)),
         sample_rate: 1000,
         channels: 2,
@@ -328,13 +328,13 @@ fn seek_aborts_pending_crossfade_and_returns_next() {
         produced += b.len() / 2;
     }
     assert!(
-        slot.lock().unwrap().is_none(),
+        slot.lock().unwrap_or_else(|e| e.into_inner()).is_none(),
         "交叉开始后下一首应已从槽里取出"
     );
     // 向后 seek 到 100ms
     p.try_seek(Duration::from_millis(100)).unwrap();
     assert!(
-        slot.lock().unwrap().is_some(),
+        slot.lock().unwrap_or_else(|e| e.into_inner()).is_some(),
         "seek 中止交叉后，下一首应退回槽里等新位置播完"
     );
     // 之后 100 帧内必须是纯本曲：既没有残留混音，也没有因为帧计数过期
@@ -393,7 +393,7 @@ fn splice_works_with_skip_silence_inside() {
     let inner = SilenceSkipProducer::new(VecProducer { data: a, idx: 0 }, 2, 1000, state);
 
     let slot = new_next_slot();
-    *slot.lock().unwrap() = Some(PreparedSource {
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(PreparedSource {
         producer: Box::new(VecProducer { data: b, idx: 0 }),
         sample_rate: 1000,
         channels: 2,

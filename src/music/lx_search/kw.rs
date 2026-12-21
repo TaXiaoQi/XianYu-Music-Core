@@ -12,7 +12,8 @@ const KW_MINFO_REGEX: &str = r"level:(\w+),bitrate:(\d+),format:(\w+),size:([\w.
 static KW_MINFO_RE: OnceLock<Regex> = OnceLock::new();
 
 fn kw_handle_result(raw_data: &serde_json::Value) -> Option<Vec<LxSearchItem>> {
-    let re = KW_MINFO_RE.get_or_init(|| Regex::new(KW_MINFO_REGEX).unwrap());
+    let re =
+        KW_MINFO_RE.get_or_init(|| Regex::new(KW_MINFO_REGEX).expect("内置静态正则必须可编译"));
     let mut result = Vec::new();
 
     let arr = raw_data.as_array()?;

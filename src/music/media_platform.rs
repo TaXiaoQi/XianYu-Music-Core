@@ -226,12 +226,11 @@ pub fn sanitize_media_url(raw: &str) -> String {
     }
     let https_idx = raw.find("https://");
     let http_idx = raw.find("http://");
-    let start = if https_idx.is_some() && http_idx.is_none_or(|p| https_idx.unwrap() <= p) {
-        https_idx.unwrap()
-    } else if let Some(p) = http_idx {
-        p
-    } else {
-        return String::new();
+    let start = match (https_idx, http_idx) {
+        (Some(h), Some(p)) if h <= p => h,
+        (Some(h), None) => h,
+        (_, Some(p)) => p,
+        _ => return String::new(),
     };
     raw[start..]
         .trim_end_matches(is_trailing_dirty_char)

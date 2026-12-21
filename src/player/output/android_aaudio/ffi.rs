@@ -221,6 +221,7 @@ impl AAudioLib {
     /// 不导出该符号，dlsym 失败会导致整个 libaaudio 加载被判失败）。
     /// # Safety
     /// `stream` 必须是已成功打开且尚未关闭的 AAudioStream 指针。
+    // SAFETY: 调用方保证 stream 为已打开且未关闭的有效 AAudio 句柄；函数表指针来自 dlopen 校验。
     #[allow(dead_code, reason = "跨端兼容/保留接口：供宿主薄壳或后续功能使用")]
     pub unsafe fn available_frames(&self, stream: *mut AAudioStream) -> i32 {
         let written = (self.stream_get_frames_written)(stream);
@@ -232,6 +233,7 @@ impl AAudioLib {
     /// # Safety
     /// `result` 必须为 AAudio 返回的结果码（或 AAudio 约定的合法值），
     /// 返回的文本指针由 AAudio 静态持有直到模块卸载。
+    // SAFETY: 调用方传入合法结果码；返回的 C 字符串指针由系统库静态持有，调用后立即拷贝为 Rust 字符串。
     pub unsafe fn result_text(&self, result: i32) -> String {
         let ptr = (self.convert_result_to_text)(result);
         if ptr.is_null() {

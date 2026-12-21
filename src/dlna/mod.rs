@@ -9,6 +9,7 @@ pub mod dmr;
 pub mod httpd;
 pub mod media_server;
 pub mod net_util;
+mod security;
 pub mod soap;
 pub mod spawn;
 pub mod ssdp;
@@ -53,16 +54,8 @@ static CORE: OnceLock<DlnaCore> = OnceLock::new();
 impl DlnaCore {
     pub fn shared() -> &'static DlnaCore {
         CORE.get_or_init(|| DlnaCore {
-            client: reqwest::Client::builder()
-                .connect_timeout(std::time::Duration::from_secs(8))
-                .build()
-                .unwrap_or_default(),
-            registry: Arc::new(media_server::MediaRegistry::new(
-                reqwest::Client::builder()
-                    .connect_timeout(std::time::Duration::from_secs(10))
-                    .build()
-                    .unwrap_or_default(),
-            )),
+            client: security::lan_client(),
+            registry: Arc::new(media_server::MediaRegistry::default()),
             httpd_port: AtomicU64::new(0),
             httpd: Mutex::new(None),
             dmr_shared: OnceLock::new(),
@@ -85,7 +78,7 @@ impl DlnaCore {
         }
         let mut out: Vec<DlnaDevice> = Vec::new();
         {
-            let cache = self.device_cache.lock().unwrap();
+            let cache = self.device_cache.lock().unwrap_or_else(|e| e.into_inner());
             for loc in &locations {
                 if let Some(dev) = cache.values().find(|d| &d.location == loc) {
                     out.push(dev.clone());
@@ -103,13 +96,16 @@ impl DlnaCore {
                 out.push(dev.clone());
                 self.device_cache
                     .lock()
-                    .unwrap()
+                    .unwrap_or_else(|e| e.into_inner())
                     .insert(dev.udn.clone(), dev);
             }
         }
         // 本机渲染器开启时会收到自己的 M-SEARCH 应答（多接口/多 ST 还会产生
         // 重复条目）：按 UDN 剔除自己并去重。
-        let own_udn = self.dmr_shared.get().map(|s| s.udn.lock().unwrap().clone());
+        let own_udn = self
+            .dmr_shared
+            .get()
+            .map(|s| s.udn.lock().unwrap_or_else(|e| e.into_inner()).clone());
         let mut seen = std::collections::HashSet::new();
         out.retain(|d| Some(&d.udn) != own_udn.as_ref() && seen.insert(d.udn.clone()));
         out.sort_by(|a, b| a.friendly_name.cmp(&b.friendly_name));
@@ -134,7 +130,7 @@ impl DlnaCore {
         let port = server.port;
         self.httpd_port.store(port as u64, Ordering::SeqCst);
         // 回归关键：句柄交由 DlnaCore 保活，drop 会立即关闭监听（见 struct 注释）
-        *self.httpd.lock().unwrap() = Some(server);
+        *self.httpd.lock().unwrap_or_else(|e| e.into_inner()) = Some(server);
         Ok(port)
     }
 
@@ -157,7 +153,6 @@ impl DlnaCore {
 
     /// 投递到设备：创建媒体/封面 URL → SetAVTransportURI（含 DIDL-Lite 元数据）。
     /// 返回 [CastMediaInfo]（token 供续投）。
-    #[allow(clippy::too_many_arguments)]
     pub async fn cast_set_uri(
         &self,
         dev: &DlnaDevice,
@@ -356,10 +351,13 @@ impl DlnaCore {
             .get()
             .ok_or_else(|| "httpd 未初始化".to_string())?
             .clone();
-        *shared.udn.lock().unwrap() = udn.clone();
-        *shared.friendly_name.lock().unwrap() = cfg.friendly_name.clone();
+        *shared.udn.lock().unwrap_or_else(|e| e.into_inner()) = udn.clone();
+        *shared
+            .friendly_name
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = cfg.friendly_name.clone();
         shared.port.store(port, Ordering::SeqCst);
-        *shared.host.lock().unwrap() = Some(host);
+        *shared.host.lock().unwrap_or_else(|e| e.into_inner()) = Some(host);
         shared.enabled.store(1, Ordering::SeqCst);
 
         let advertiser = ssdp::SsdpAdvertiser::start(ssdp::AdvertiseConfig {
@@ -368,7 +366,7 @@ impl DlnaCore {
         })
         .await?;
 
-        *self.renderer.lock().unwrap() = Some(RendererSession {
+        *self.renderer.lock().unwrap_or_else(|e| e.into_inner()) = Some(RendererSession {
             advertiser,
             friendly_name: cfg.friendly_name,
             port,
@@ -378,24 +376,31 @@ impl DlnaCore {
 
     /// 关闭渲染器（byebye 下线，端点停用）。
     pub async fn disable_renderer(&self) {
-        let session = self.renderer.lock().unwrap().take();
+        let session = self
+            .renderer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
         if let Some(s) = session {
             s.advertiser.stop();
         }
         if let Some(shared) = self.dmr_shared.get() {
             shared.enabled.store(0, Ordering::SeqCst);
-            *shared.host.lock().unwrap() = None;
+            *shared.host.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
     }
 
     pub fn renderer_running(&self) -> bool {
-        self.renderer.lock().unwrap().is_some()
+        self.renderer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
     }
 
     pub fn renderer_info(&self) -> Option<(String, u16)> {
         self.renderer
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .map(|s| (s.friendly_name.clone(), s.port))
     }

@@ -19,13 +19,13 @@ use super::common::{
 /// kwRegex1：/playlist、/playlists、/playlist_detail、/playlists_detail + 数字
 fn kw_regex1() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"/playlists?(?:_detail)?/(\d+)").unwrap())
+    RE.get_or_init(|| Regex::new(r"/playlists?(?:_detail)?/(\d+)").expect("内置静态正则必须可编译"))
 }
 
 /// kwRegex2：playlistId=数字
 fn kw_regex2() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"playlistId=(\d+)").unwrap())
+    RE.get_or_init(|| Regex::new(r"playlistId=(\d+)").expect("内置静态正则必须可编译"))
 }
 
 /// 对齐 TS getKwListId：链接形态（含 ?&:/）走正则提取，digest- 前缀按 __ 分段取第 2 段，其余原样返回

@@ -29,20 +29,21 @@ pub struct CloudFilenameParts {
 /// 中英文括号包裹的分组：【…】[…]（…）（…）
 fn bracket_group() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"[【\[(（][^\]】)）]*[】\])）]").unwrap())
+    RE.get_or_init(|| Regex::new(r"[【\[(（][^\]】)）]*[】\])）]").expect("内置静态正则必须可编译"))
 }
 
 /// 前导曲目序号（01. / 02 - / 03_ / 01、/ 01– 等）
 fn leading_index() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^\d{1,3}\s*[.\-–—－、_]\s*").unwrap())
+    RE.get_or_init(|| Regex::new(r"^\d{1,3}\s*[.\-–—－、_]\s*").expect("内置静态正则必须可编译"))
 }
 
 /// 歌手段的合作标注括号（feat/ft/featuring/with，不区分大小写）
 fn feat_group() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(?i)\s*[（(][^）)]*(?:feat|ft|featuring|with)[^）)]*[）)]").unwrap()
+        Regex::new(r"(?i)\s*[（(][^）)]*(?:feat|ft|featuring|with)[^）)]*[）)]")
+            .expect("内置静态正则必须可编译")
     })
 }
 

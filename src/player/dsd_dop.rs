@@ -71,19 +71,19 @@ pub fn dop_pcm_rate(dsd_rate: u32) -> Option<u32> {
 }
 
 fn read_u32_le(buf: &[u8]) -> u32 {
-    u32::from_le_bytes(buf[..4].try_into().unwrap())
+    u32::from_le_bytes(buf[..4].try_into().expect("DSD header length checked >= 4"))
 }
 
 fn read_u64_le(buf: &[u8]) -> u64 {
-    u64::from_le_bytes(buf[..8].try_into().unwrap())
+    u64::from_le_bytes(buf[..8].try_into().expect("DSD header length checked >= 8"))
 }
 
 fn read_u32_be(buf: &[u8]) -> u32 {
-    u32::from_be_bytes(buf[..4].try_into().unwrap())
+    u32::from_be_bytes(buf[..4].try_into().expect("DSD header length checked >= 4"))
 }
 
 fn read_u64_be(buf: &[u8]) -> u64 {
-    u64::from_be_bytes(buf[..8].try_into().unwrap())
+    u64::from_be_bytes(buf[..8].try_into().expect("DSD header length checked >= 8"))
 }
 
 /// 解析 DSF 头。DSF 顶层结构：

@@ -34,12 +34,14 @@ const UA: &str =
 static PREFERRED_CLIENT: std::sync::RwLock<Option<reqwest::Client>> = std::sync::RwLock::new(None);
 
 fn fresh_client() -> reqwest::Client {
-    crate::security::ssrf::outbound_client_builder(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(15))
-        .connect_timeout(std::time::Duration::from_secs(10))
-        .build()
-        .unwrap_or_default()
+    crate::security::ssrf::outbound_client_builder_with_redirect(
+        true,
+        reqwest::redirect::Policy::none(),
+    )
+    .timeout(std::time::Duration::from_secs(15))
+    .connect_timeout(std::time::Duration::from_secs(10))
+    .build()
+    .unwrap_or_default()
 }
 
 fn is_ip_session_error(out: &http::Outbound) -> bool {

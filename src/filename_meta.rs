@@ -19,7 +19,7 @@ pub fn title_from_name(name: &str) -> String {
 /// 前导曲目序号（01. / 02 - / 03_ / 01、）——序号残留会污染歌名与排序。
 pub fn strip_leading_index(stem: &str) -> String {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^\d{1,3}\s*[.\-–—－、_]\s*").unwrap())
+    RE.get_or_init(|| Regex::new(r"^\d{1,3}\s*[.\-–—－、_]\s*").expect("内置静态正则必须可编译"))
         .replace(stem, "")
         .into_owned()
         .trim()
@@ -31,7 +31,8 @@ pub fn strip_leading_index(stem: &str) -> String {
 pub fn strip_feat_group(artist: &str) -> String {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(?i)\s*[（(][^）)]*(feat|ft|featuring|with)[^）)]*[）)]").unwrap()
+        Regex::new(r"(?i)\s*[（(][^）)]*(feat|ft|featuring|with)[^）)]*[）)]")
+            .expect("内置静态正则必须可编译")
     })
     .replace_all(artist, "")
     .trim()

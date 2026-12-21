@@ -179,7 +179,7 @@ fn json_quote(s: &str) -> String {
 }
 
 fn take_logs(logs: &Arc<StdMutex<Vec<EngineLog>>>, call_id: u64) -> Vec<EngineLog> {
-    let mut guard = logs.lock().unwrap();
+    let mut guard = logs.lock().unwrap_or_else(|e| e.into_inner());
     let mut out = Vec::new();
     guard.retain(|entry| {
         if entry.call_id == call_id {
@@ -246,7 +246,10 @@ impl PluginEngine {
 
     /// 取走并清空待送达的 LX 自报更新载荷（无则返回 None）。
     fn drain_pending_lx_alerts(&self) -> Option<Vec<serde_json::Value>> {
-        let mut guard = self.pending_lx_alerts.lock().unwrap();
+        let mut guard = self
+            .pending_lx_alerts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if guard.is_empty() {
             None
         } else {

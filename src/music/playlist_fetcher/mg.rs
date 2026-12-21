@@ -24,7 +24,8 @@ const SHEET_MAX_PAGES: i64 = 100;
 fn mg_regex_site() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"https?://music\.migu\.cn/v3/(?:my|music)/playlist/(\d+)").unwrap()
+        Regex::new(r"https?://music\.migu\.cn/v3/(?:my|music)/playlist/(\d+)")
+            .expect("内置静态正则必须可编译")
     })
 }
 
@@ -33,14 +34,14 @@ fn mg_regex_share() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(r"https?://h5\.nf\.migu\.cn/app/v4/p/share/playlist/index\.html\?.*id=(\d+)")
-            .unwrap()
+            .expect("内置静态正则必须可编译")
     })
 }
 
 /// 纯数字串
 fn mg_regex_digits() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^\s*(\d+)\s*$").unwrap())
+    RE.get_or_init(|| Regex::new(r"^\s*(\d+)\s*$").expect("内置静态正则必须可编译"))
 }
 
 fn get_mg_list_id(raw_id: &str) -> Option<String> {

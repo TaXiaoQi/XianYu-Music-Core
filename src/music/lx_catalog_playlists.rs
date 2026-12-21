@@ -33,7 +33,6 @@ pub(super) fn slice_all_pages(
 
 /// 构造简化 LxSearchItem（专辑/歌单接口不返回音质信息，types 留空，
 /// 播放时由 url_resolver 统一解析）。
-#[allow(clippy::too_many_arguments)]
 pub(super) fn simple_item(
     source: &str,
     songmid: String,

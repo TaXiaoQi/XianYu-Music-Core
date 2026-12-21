@@ -49,7 +49,8 @@ pub fn build_kuwo_album_cover_url(web_albumpic_short: &str, size: u32) -> Option
     if short.is_empty() {
         return None;
     }
-    let re = KUWO_SIZE_RE.get_or_init(|| regex::Regex::new(r"^\d+/").unwrap());
+    let re =
+        KUWO_SIZE_RE.get_or_init(|| regex::Regex::new(r"^\d+/").expect("内置静态正则必须可编译"));
     let sized = re.replace(short, format!("{}/", size));
     Some(format!("https://img3.kuwo.cn/star/albumcover/{}", sized))
 }
@@ -68,8 +69,9 @@ pub fn normalize_kuwo_cover_url(url: &str) -> Option<String> {
     {
         return Some(out);
     }
-    let re = KUWO_HOST_RE
-        .get_or_init(|| regex::Regex::new(r"(?i)^https://[^/]+\.kuwo\.cn/(.+)$").unwrap());
+    let re = KUWO_HOST_RE.get_or_init(|| {
+        regex::Regex::new(r"(?i)^https://[^/]+\.kuwo\.cn/(.+)$").expect("内置静态正则必须可编译")
+    });
     match re.captures(&out) {
         Some(c) => Some(format!("https://img3.kuwo.cn/{}", &c[1])),
         None => Some(out),

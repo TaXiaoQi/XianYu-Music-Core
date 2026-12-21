@@ -112,11 +112,14 @@ pub fn ms_format(time_ms: u64) -> String {
 }
 
 fn kw_parse_lrc(lrc: &str) -> Result<LyricResult, CoreError> {
-    let time_re = KW_LRC_TIME_RE.get_or_init(|| Regex::new(r"^\[([\d:.]*)]").unwrap());
+    let time_re = KW_LRC_TIME_RE
+        .get_or_init(|| Regex::new(r"^\[([\d:.]*)]").expect("内置静态正则必须可编译"));
     let tag_re = KW_TAG_RE.get_or_init(|| {
-        Regex::new(r"\[(ver|ti|ar|al|offset|by|kuwo):\s*(\S+(?:\s+\S+)*)\s*]").unwrap()
+        Regex::new(r"\[(ver|ti|ar|al|offset|by|kuwo):\s*(\S+(?:\s+\S+)*)\s*]")
+            .expect("内置静态正则必须可编译")
     });
-    let lyricx_tag_re = KW_LYRICX_TAG_RE.get_or_init(|| Regex::new(r"^<-?\d+,-?\d+>").unwrap());
+    let lyricx_tag_re = KW_LYRICX_TAG_RE
+        .get_or_init(|| Regex::new(r"^<-?\d+,-?\d+>").expect("内置静态正则必须可编译"));
 
     let mut tags: Vec<String> = Vec::new();
     let mut lrc_arr: Vec<(String, String)> = Vec::new(); // (time, text)
@@ -233,8 +236,9 @@ pub async fn fetch_kw_lyric(song_info: &LyricSongInfo) -> Result<Option<LyricRes
         Err(_) => return Ok(None),
     };
 
-    let word_time_re =
-        KW_WORD_TIME_ALL_RE.get_or_init(|| Regex::new(r"<(-?\d+),(-?\d+)(?:,-?\d+)?>").unwrap());
+    let word_time_re = KW_WORD_TIME_ALL_RE.get_or_init(|| {
+        Regex::new(r"<(-?\d+),(-?\d+)(?:,-?\d+)?>").expect("内置静态正则必须可编译")
+    });
     if !lrc_info.tlyric.is_empty() {
         lrc_info.tlyric = word_time_re.replace_all(&lrc_info.tlyric, "").to_string();
     }
@@ -249,7 +253,8 @@ pub async fn fetch_kw_lyric(song_info: &LyricSongInfo) -> Result<Option<LyricRes
     lrc_info.lyric = word_time_re.replace_all(&lrc_info.lyric, "").to_string();
 
     // Validate lyric has time tags
-    let time_check = KW_TIME_CHECK_RE.get_or_init(|| Regex::new(r"\[\d{1,2}:.*\d{1,4}]").unwrap());
+    let time_check = KW_TIME_CHECK_RE
+        .get_or_init(|| Regex::new(r"\[\d{1,2}:.*\d{1,4}]").expect("内置静态正则必须可编译"));
     if !time_check.is_match(&lrc_info.lyric) {
         return Ok(None);
     }

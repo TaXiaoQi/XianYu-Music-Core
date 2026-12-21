@@ -55,11 +55,8 @@ static HTTP_CLIENT: OnceLock<Result<reqwest::Client, CoreError>> = OnceLock::new
 
 fn http_client() -> &'static Result<reqwest::Client, CoreError> {
     HTTP_CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            // SSRF 纵深：跳转目标做 IP 字面量校验，防重定向到内网
-            .redirect(crate::security::ssrf::ip_literal_redirect_policy())
-            // DNS pinning：连接复用校验时刻已钉住的公网 IP，杜绝 rebinding TOCTOU
-            .dns_resolver(crate::security::ssrf::pinned_dns_resolver())
+        // 统一出站基线（lenient：账号 API / 自建后端）：重定向逐跳校验 + DNS pinning
+        crate::security::ssrf::outbound_client_builder(false)
             .build()
             .map_err(|e| CoreError::network(format!("创建 HTTP 客户端失败: {e}")))
     })
@@ -84,8 +81,8 @@ fn generate_nonce() -> String {
 pub fn build_signed_headers(body: &str, api_secret: &str, timestamp: i64) -> SignedHeaders {
     use hmac::Mac;
     let nonce = generate_nonce();
-    let mut mac =
-        hmac::Hmac::<sha2::Sha256>::new_from_slice(api_secret.as_bytes()).expect("HMAC key");
+    let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(api_secret.as_bytes())
+        .expect("HMAC-SHA256 accepts keys of any length");
     mac.update(format!("{}{}{}", timestamp, nonce, body).as_bytes());
     let sign = hex::encode(mac.finalize().into_bytes());
     SignedHeaders {

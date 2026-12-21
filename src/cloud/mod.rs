@@ -52,8 +52,10 @@ pub async fn dispatch(req: types::CloudReq) -> Result<serde_json::Value, (i32, S
         }) => {
             let mut data = serde_json::json!({ "result": result });
             if let Some(rc) = rotated_cred {
-                if rc.is_object() && !rc.as_object().unwrap().is_empty() {
-                    data["rotated_cred"] = rc;
+                if let Some(obj) = rc.as_object() {
+                    if !obj.is_empty() {
+                        data["rotated_cred"] = rc;
+                    }
                 }
             }
             Ok(data)

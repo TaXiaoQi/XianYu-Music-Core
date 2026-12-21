@@ -145,9 +145,7 @@ impl HttpBridge {
                 crate::ssrf::redirect_target_allowed,
             )
         };
-        let client = reqwest::Client::builder()
-            .redirect(policy)
-            .dns_resolver(crate::ssrf::pinned_dns_resolver())
+        let client = crate::ssrf::outbound_client_builder_with_redirect(false, policy)
             .gzip(true)
             .brotli(true)
             .deflate(true)

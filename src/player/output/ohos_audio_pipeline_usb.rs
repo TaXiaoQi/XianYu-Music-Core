@@ -13,6 +13,7 @@ pub(super) fn usb_shared() -> Option<Arc<PipeShared>> {
 /// # Safety
 /// `dst` 须指向调用方分配的 ≥`cap` 字节可写内存；仅在 USB 拉取会话
 /// 存续期（startUsbExclusivePlayback 成功后、stop 前）调用。
+// SAFETY: 调用方（ArkTS 侧）保证 dst 指向至少 cap 字节的可写缓冲；函数只在该会话存续期调用。
 #[cfg(target_env = "ohos")]
 #[no_mangle]
 pub unsafe extern "C" fn xianyu_ohos_usb_ring_read(dst: *mut u8, cap: usize) -> usize {
@@ -28,7 +29,8 @@ pub unsafe extern "C" fn xianyu_ohos_usb_ring_read(dst: *mut u8, cap: usize) -> 
         if take > 0 {
             let (a, b) = ring.buf.as_slices();
             let n_a = take.min(a.len());
-            // SAFETY: renderer/缓冲区句柄来自 OHAudio 创建接口且生命周期由本模块持有，调用遵循 OHAudio C API 约定。
+            // SAFETY: 调用方保证 dst 至少有 cap 字节可写；take <= cap 且
+            // n_a/n_b 均不超过对应切片长度，因此复制不越界。
             unsafe {
                 std::ptr::copy_nonoverlapping(a.as_ptr(), dst, n_a);
                 let n_b = (take - n_a).min(b.len());
@@ -64,6 +66,7 @@ pub extern "C" fn xianyu_ohos_usb_ring_level() -> usize {
 ///
 /// # Safety
 /// `buf` 须指向调用方分配的 ≥`cap` 字节可写内存。
+// SAFETY: 调用方保证 buf 指向至少 cap 字节可写缓冲；函数写入 n <= cap-1 字节及结尾 NUL。
 #[cfg(target_env = "ohos")]
 #[no_mangle]
 pub unsafe extern "C" fn xianyu_ohos_usb_format_json(buf: *mut u8, cap: usize) -> usize {
@@ -86,7 +89,8 @@ pub unsafe extern "C" fn xianyu_ohos_usb_format_json(buf: *mut u8, cap: usize) -
     .to_string();
     let bytes = json.as_bytes();
     let n = bytes.len().min(cap - 1);
-    // SAFETY: renderer/缓冲区句柄来自 OHAudio 创建接口且生命周期由本模块持有，调用遵循 OHAudio C API 约定。
+    // SAFETY: 调用方保证 buf 至少有 cap 字节可写；cap > 0 已校验，
+    // n <= cap - 1，复制 JSON 后写入的 NUL 位于缓冲区内。
     unsafe {
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf, n);
         *buf.add(n) = 0;

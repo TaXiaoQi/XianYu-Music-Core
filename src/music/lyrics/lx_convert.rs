@@ -14,19 +14,25 @@ pub static LX_LINE_TIME_RE: OnceLock<Regex> = OnceLock::new();
 pub static KUWO_TAG_RE: OnceLock<Regex> = OnceLock::new();
 
 pub fn lx_word_tag_re() -> &'static Regex {
-    LX_WORD_TAG_RE.get_or_init(|| Regex::new(r"<(-?\d+),(-?\d+)(?:,-?\d+)?>").unwrap())
+    LX_WORD_TAG_RE.get_or_init(|| {
+        Regex::new(r"<(-?\d+),(-?\d+)(?:,-?\d+)?>").expect("内置静态正则必须可编译")
+    })
 }
 
 pub fn abs_word_tag_re() -> &'static Regex {
-    ABS_WORD_TAG_RE.get_or_init(|| Regex::new(r"<\d+:\d{2}(?:\.\d+)?>").unwrap())
+    ABS_WORD_TAG_RE
+        .get_or_init(|| Regex::new(r"<\d+:\d{2}(?:\.\d+)?>").expect("内置静态正则必须可编译"))
 }
 
 pub fn lx_line_time_re() -> &'static Regex {
-    LX_LINE_TIME_RE.get_or_init(|| Regex::new(r"^\[(\d+:\d{2}(?:\.\d+)?)](.*)$").unwrap())
+    LX_LINE_TIME_RE.get_or_init(|| {
+        Regex::new(r"^\[(\d+:\d{2}(?:\.\d+)?)](.*)$").expect("内置静态正则必须可编译")
+    })
 }
 
 pub fn kuwo_tag_re() -> &'static Regex {
-    KUWO_TAG_RE.get_or_init(|| Regex::new(r"(?i)^\[kuwo:\s*(\S+)\s*]").unwrap())
+    KUWO_TAG_RE
+        .get_or_init(|| Regex::new(r"(?i)^\[kuwo:\s*(\S+)\s*]").expect("内置静态正则必须可编译"))
 }
 
 pub fn ms_to_timestamp(ms: i64) -> String {

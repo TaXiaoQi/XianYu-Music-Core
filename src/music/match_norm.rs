@@ -21,9 +21,11 @@
 pub fn strong_norm(text: &str) -> String {
     let s = text.to_lowercase();
     // 删除括号段（非贪婪：到第一个同层闭合符）
-    let re_bracket = regex::Regex::new(r"[（(【\[][^）)】\]]*[）)】\]]").unwrap();
+    let re_bracket =
+        regex::Regex::new(r"[（(【\[][^）)】\]]*[）)】\]]").expect("内置静态正则必须可编译");
     let s = re_bracket.replace_all(&s, "");
-    let re_punct = regex::Regex::new(r"[\s'’`·・~～!！?？.。,，、]").unwrap();
+    let re_punct =
+        regex::Regex::new(r"[\s'’`·・~～!！?？.。,，、]").expect("内置静态正则必须可编译");
     re_punct.replace_all(s.trim(), "").into_owned()
 }
 
@@ -43,7 +45,8 @@ pub fn first_artist(artist: &str) -> String {
 /// 与 `player_provider.dart:1433` `_matchOnlineTitle` 及
 /// `recognize_page.dart:199` `_normTitle` 字符集一致。
 pub fn loose_norm(text: &str) -> String {
-    let re = regex::Regex::new(r"[\s\-_（）()【】\[\].、，,·/\\+&]").unwrap();
+    let re =
+        regex::Regex::new(r"[\s\-_（）()【】\[\].、，,·/\\+&]").expect("内置静态正则必须可编译");
     re.replace_all(&text.to_lowercase(), "").into_owned()
 }
 

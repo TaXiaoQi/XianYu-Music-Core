@@ -18,8 +18,7 @@ pub fn client() -> &'static reqwest::Client {
     CLIENT.get_or_init(|| {
         // 统一出站基线（严格档 + 解析钉住）；手动跟随重定向故关闭自动跳转，
         // 每一跳由调用方经 `redirect_headers`/`http::request` 重新校验。
-        crate::security::ssrf::outbound_client_builder(true)
-            .redirect(Policy::none())
+        crate::security::ssrf::outbound_client_builder_with_redirect(true, Policy::none())
             .timeout(Duration::from_secs(15))
             .connect_timeout(Duration::from_secs(10))
             .build()

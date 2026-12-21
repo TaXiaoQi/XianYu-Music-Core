@@ -362,7 +362,6 @@ fn trim_blocking(
 }
 
 /// 解码 + 可选重采样 + 编码 + 标签迁移的公共尾部。
-#[allow(clippy::too_many_arguments)]
 fn render_output(
     src: &Path,
     out: &Path,

@@ -37,7 +37,6 @@ pub struct PlaylistSong {
 
 impl PlaylistSong {
     /// 对齐前端 createSearchResult：platformId = id
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         id: &str,
         title: &str,

@@ -170,6 +170,7 @@ pub fn probe_source_bit_depth(path: &str) -> Option<u8> {
 /// # Safety
 /// `lib` 必须是 `AAudioLib::load` 成功加载后的函数表；失败时不会返回悬空指针，
 /// 返回的 stream 由调用方负责 `stream_close`。
+// SAFETY: 调用方保证 lib 函数表有效且生命周期覆盖本调用；函数内所有裸指针均来自 AAudio C API 并在返回前关闭失败句柄。
 pub unsafe fn try_open_stream(
     lib: &AAudioLib,
     device_id: i32,

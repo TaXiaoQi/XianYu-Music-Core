@@ -316,7 +316,8 @@ static HTML_NUMERIC_RE: OnceLock<Regex> = OnceLock::new();
 
 /// 解码 HTML 数字实体（十进制/十六进制）为真实字符；无效码点原样保留
 fn decode_numeric_entities(s: &str) -> String {
-    let re = HTML_NUMERIC_RE.get_or_init(|| Regex::new(r"&#(x?[0-9a-fA-F]+);").unwrap());
+    let re = HTML_NUMERIC_RE
+        .get_or_init(|| Regex::new(r"&#(x?[0-9a-fA-F]+);").expect("内置静态正则必须可编译"));
     re.replace_all(s, |caps: &regex::Captures| {
         let digits = &caps[1];
         let parsed = if let Some(hex) = digits

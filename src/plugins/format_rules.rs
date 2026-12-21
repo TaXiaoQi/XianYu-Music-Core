@@ -176,8 +176,10 @@ fn trunc(s: &str, max: usize) -> String {
 pub fn parse_script_header(script: &str) -> (String, String, String) {
     static RX_HEADER: OnceLock<Regex> = OnceLock::new();
     static RX_LINE: OnceLock<Regex> = OnceLock::new();
-    let rx_header = RX_HEADER.get_or_init(|| Regex::new(r"/\*[\s\S]+?\*/").expect("x"));
-    let rx_line = RX_LINE.get_or_init(|| Regex::new(r"^\s?\*\s?@(\w+)\s(.+)$").expect("x"));
+    let rx_header =
+        RX_HEADER.get_or_init(|| Regex::new(r"/\*[\s\S]+?\*/").expect("static regex must compile"));
+    let rx_line = RX_LINE
+        .get_or_init(|| Regex::new(r"^\s?\*\s?@(\w+)\s(.+)$").expect("static regex must compile"));
     let Some(header) = rx_header.find(script).map(|m| m.as_str()) else {
         return (String::new(), String::new(), String::new());
     };

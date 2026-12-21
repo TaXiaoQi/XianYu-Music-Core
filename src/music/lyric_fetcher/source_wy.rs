@@ -46,9 +46,10 @@ fn wy_eapi_encrypt(url: &str, data: &str) -> Result<String, CoreError> {
 // ==================== WY (NetEase) Lyric Fetching ====================
 
 fn parse_yrc(yrc_text: &str) -> String {
-    let line_time_re = WY_YRC_LINE_TIME_RE.get_or_init(|| Regex::new(r"^\[(\d+),(\d+)]").unwrap());
-    let word_tag_re =
-        WY_YRC_WORD_TAG_RE.get_or_init(|| Regex::new(r"\((\d+),(\d+),\d+\)").unwrap());
+    let line_time_re = WY_YRC_LINE_TIME_RE
+        .get_or_init(|| Regex::new(r"^\[(\d+),(\d+)]").expect("内置静态正则必须可编译"));
+    let word_tag_re = WY_YRC_WORD_TAG_RE
+        .get_or_init(|| Regex::new(r"\((\d+),(\d+),\d+\)").expect("内置静态正则必须可编译"));
     let mut result: Vec<String> = Vec::new();
 
     for raw_line in yrc_text.split('\n') {
@@ -253,7 +254,8 @@ fn try_extract_yrc(body: &serde_json::Value) -> String {
     if let Some(klyric) = body.get("klyric") {
         if let Some(lyric) = klyric.get("lyric").and_then(|v| v.as_str()) {
             if lyric.len() > 50 {
-                let re = WY_YRC_CHECK_RE.get_or_init(|| Regex::new(r"^\[\d+,\d+]").unwrap());
+                let re = WY_YRC_CHECK_RE
+                    .get_or_init(|| Regex::new(r"^\[\d+,\d+]").expect("内置静态正则必须可编译"));
                 if re.is_match(lyric) {
                     let result = parse_yrc(lyric);
                     if !result.is_empty() {
@@ -264,7 +266,8 @@ fn try_extract_yrc(body: &serde_json::Value) -> String {
         }
         if let Some(lyric) = klyric.as_str() {
             if lyric.len() > 50 {
-                let re = WY_YRC_CHECK_RE.get_or_init(|| Regex::new(r"^\[\d+,\d+]").unwrap());
+                let re = WY_YRC_CHECK_RE
+                    .get_or_init(|| Regex::new(r"^\[\d+,\d+]").expect("内置静态正则必须可编译"));
                 if re.is_match(lyric) {
                     let result = parse_yrc(lyric);
                     if !result.is_empty() {
@@ -312,7 +315,8 @@ fn wy_fix_time_label(lrc: &str, tlrc: &str, romalrc: &str) -> (String, String, S
     if lrc.is_empty() {
         return (lrc.to_string(), tlrc.to_string(), romalrc.to_string());
     }
-    let re = WY_FIX_TIME_RE.get_or_init(|| Regex::new(r"\[(\d{2}:\d{2}):(\d{2})]").unwrap());
+    let re = WY_FIX_TIME_RE
+        .get_or_init(|| Regex::new(r"\[(\d{2}:\d{2}):(\d{2})]").expect("内置静态正则必须可编译"));
     let new_lrc = re.replace_all(lrc, "[$1.$2]").to_string();
     let new_tlrc = if !tlrc.is_empty() {
         re.replace_all(tlrc, "[$1.$2]").to_string()
@@ -322,11 +326,13 @@ fn wy_fix_time_label(lrc: &str, tlrc: &str, romalrc: &str) -> (String, String, S
 
     if new_lrc != lrc || new_tlrc != tlrc {
         let new_romalrc = if !romalrc.is_empty() {
-            let re2 = WY_FIX_ROMA_TIME_RE
-                .get_or_init(|| Regex::new(r"\[(\d{2}:\d{2}):(\d{2,3})]").unwrap());
+            let re2 = WY_FIX_ROMA_TIME_RE.get_or_init(|| {
+                Regex::new(r"\[(\d{2}:\d{2}):(\d{2,3})]").expect("内置静态正则必须可编译")
+            });
             let intermediate = re2.replace_all(romalrc, "[$1.$2]").to_string();
-            let re3 = WY_FIX_ROMA_TRAIL_RE
-                .get_or_init(|| Regex::new(r"\[(\d{2}:\d{2}\.\d{2})0]").unwrap());
+            let re3 = WY_FIX_ROMA_TRAIL_RE.get_or_init(|| {
+                Regex::new(r"\[(\d{2}:\d{2}\.\d{2})0]").expect("内置静态正则必须可编译")
+            });
             re3.replace_all(&intermediate, "[$1]").to_string()
         } else {
             romalrc.to_string()

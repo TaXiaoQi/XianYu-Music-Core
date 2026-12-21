@@ -128,7 +128,7 @@ fn aes_cbc_b64(plaintext: &[u8], key: &[u8; 16]) -> String {
     buf[..plaintext.len()].copy_from_slice(plaintext);
     let ct = Aes128CbcEnc::new(key.into(), WEAPI_IV.into())
         .encrypt_padded_mut::<Pkcs7>(&mut buf, plaintext.len())
-        .expect("AES-CBC PKCS7");
+        .expect("AES-128-CBC/PKCS7 padding buffer is allocated with block margin");
     B64.encode(ct)
 }
 
@@ -136,7 +136,8 @@ fn rsa_modpow_128(data: &[u8; 16]) -> String {
     let mut padded = [0u8; 128];
     padded[128 - 16..].copy_from_slice(data);
     let m = BigUint::from_bytes_be(&padded);
-    let n = BigUint::parse_bytes(RSA_MODULUS_HEX.as_bytes(), 16).expect("RSA modulus");
+    let n = BigUint::parse_bytes(RSA_MODULUS_HEX.as_bytes(), 16)
+        .expect("built-in RSA modulus hex constant is valid");
     let e = BigUint::from(65537u32);
     let result = m.modpow(&e, &n);
     format!("{:0256x}", result)
@@ -156,7 +157,7 @@ pub fn weapi_encrypt_with_key(payload: &str, key_bytes: &[u8; 16]) -> (String, S
 
 pub fn random_weapi_key() -> [u8; 16] {
     let mut key_bytes = [0u8; 16];
-    getrandom::fill(&mut key_bytes).expect("getrandom");
+    getrandom::fill(&mut key_bytes).expect("OS random source is available for WEAPI key");
     for b in key_bytes.iter_mut() {
         *b = BASE62[(*b as usize) % 62];
     }

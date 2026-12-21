@@ -157,12 +157,14 @@ pub fn process_file(path: &Path, config: &RenameConfig) -> RenamePreview {
             let mut stem_str = stem.to_string_lossy().to_string();
 
             if config.remove_track_prefix {
-                let re = TRACK_PREFIX_RE.get_or_init(|| Regex::new(r"^\d+[\.\-\s]+").unwrap());
+                let re = TRACK_PREFIX_RE
+                    .get_or_init(|| Regex::new(r"^\d+[\.\-\s]+").expect("内置静态正则必须可编译"));
                 stem_str = re.replace(&stem_str, "").to_string();
             }
 
             if config.remove_source_prefix {
-                let re = SOURCE_PREFIX_RE.get_or_init(|| Regex::new(r"^\s*\[.*?\]\s*").unwrap());
+                let re = SOURCE_PREFIX_RE
+                    .get_or_init(|| Regex::new(r"^\s*\[.*?\]\s*").expect("内置静态正则必须可编译"));
                 stem_str = re.replace(&stem_str, "").to_string();
             }
 

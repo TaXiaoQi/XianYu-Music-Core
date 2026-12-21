@@ -475,7 +475,7 @@ async fn post_form_follow(
 
 /// 多文件页 iframe 子页链接（src 含 file 才收；`//` 开头补 https:）。
 fn iframe_sub_links(page: &str) -> Vec<String> {
-    let re = Regex::new(r#"(?i)<iframe[^>]+src="([^"]+)""#).unwrap();
+    let re = Regex::new(r#"(?i)<iframe[^>]+src="([^"]+)""#).expect("内置静态正则必须可编译");
     let mut out = Vec::new();
     for c in re.captures_iter(page) {
         let src = c[1].to_string();
@@ -510,10 +510,10 @@ fn extract_share_file_id(page: &str) -> Option<&str> {
 
 /// 页面标题；去常见尾缀「xxx - 蓝奏云」，空则 None。
 fn page_title(page: &str) -> Option<String> {
-    let re = Regex::new(r"(?i)<title>([^<]{1,120})</title>").unwrap();
+    let re = Regex::new(r"(?i)<title>([^<]{1,120})</title>").expect("内置静态正则必须可编译");
     let m = re.captures(page)?;
     let mut t = html_unescape(&m[1]).trim().to_string();
-    let tail = Regex::new(r"\s*[-–]\s*蓝奏云\s*$").unwrap();
+    let tail = Regex::new(r"\s*[-–]\s*蓝奏云\s*$").expect("内置静态正则必须可编译");
     t = tail.replace(&t, "").to_string();
     if t.is_empty() {
         None
@@ -636,7 +636,7 @@ async fn direct_from_share_page(
         return Err(biz_err("分享已失效"));
     }
     let mut target = page;
-    let re = Regex::new(r#"(?i)<iframe[^>]+src="([^"]+)""#).unwrap();
+    let re = Regex::new(r#"(?i)<iframe[^>]+src="([^"]+)""#).expect("内置静态正则必须可编译");
     if let Some(m) = re.captures(&target) {
         let src = m[1].to_string();
         let sub = if src.starts_with("//") {

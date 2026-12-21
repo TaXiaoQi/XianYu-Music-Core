@@ -414,7 +414,7 @@ fn test_mg_filter_data_dedup_same_quality_using_isize_fallback() {
 // ===== 真实网络探测（仅本地调试用，CI 不跑）=====
 
 #[tokio::test]
-#[ignore]
+#[ignore = "需要外网访问 kg/wy 搜索接口，手动 cargo test -- --ignored 验证"]
 async fn probe_kg_wy_network_search() {
     for source in ["kg", "wy"] {
         let r = lx_search(source, "周杰伦", 10).await;

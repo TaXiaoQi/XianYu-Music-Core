@@ -12,7 +12,7 @@ pub fn is_credit_line(text: &str) -> bool {
     let re = CREDIT_LINE_RE.get_or_init(|| {
         // 自桌面端 vocal.rs 收敛下沉：覆盖「词/曲」组合变体、主唱/翻译/字幕/
         // 乐器等名单变体，前缀后允许少量缓冲字符（如「作词者：」「原曲：xxx」）
-        Regex::new(r"(?i)^(?:(?:作)?词|(?:作)?詞|曲|作曲|编曲|編曲|词曲|詞曲|(?:作)?[词詞]\s*[/、&＆]\s*曲|原唱|演唱|主唱|领唱|領唱|和音|和声|和聲|歌手|歌词|歌詞|制作|製作|出品|发行|發行|策划|策劃|统筹|統籌|监制|監製|导演|導演|混音|母带|母帶|录音|錄音|翻译|翻譯|譯|字幕|后期|後期|压制|壓制|来源|來源|出处|封面|美工|鸣谢|鳴謝|感谢|感謝|宣传|宣傳|赞助|贊助|吉他|贝斯|貝斯|贝司|貝司|鼓|键盘|鍵盤|钢琴|鋼琴|提琴|二胡|琵琶|古筝|古箏|笛子|箫|簫|口琴|萨克斯|薩克斯|小号|小號|长笛|長笛|竖琴|豎琴|lyrics?|lyricist|compos(?:er|ed)|music|arrang(?:er|ement|ed)|produc(?:er|ed|tion)|mix(?:ed|ing)?|master(?:ed|ing)?|record(?:ed|ing)?|vocal(?:s|ist)?|guitar|bass|drums?|piano|keyboard|violin|cello|viola|strings|brass|flute|trumpet|sax(?:ophone)?|translator|subtitle|cover|artwork|design|copyright|staff|pv|mv|movie|video|animation|illustration|illustrator|thanks|written|wrote)[^:：\r\n]{0,4}\s*[:：]").unwrap()
+        Regex::new(r"(?i)^(?:(?:作)?词|(?:作)?詞|曲|作曲|编曲|編曲|词曲|詞曲|(?:作)?[词詞]\s*[/、&＆]\s*曲|原唱|演唱|主唱|领唱|領唱|和音|和声|和聲|歌手|歌词|歌詞|制作|製作|出品|发行|發行|策划|策劃|统筹|統籌|监制|監製|导演|導演|混音|母带|母帶|录音|錄音|翻译|翻譯|譯|字幕|后期|後期|压制|壓制|来源|來源|出处|封面|美工|鸣谢|鳴謝|感谢|感謝|宣传|宣傳|赞助|贊助|吉他|贝斯|貝斯|贝司|貝司|鼓|键盘|鍵盤|钢琴|鋼琴|提琴|二胡|琵琶|古筝|古箏|笛子|箫|簫|口琴|萨克斯|薩克斯|小号|小號|长笛|長笛|竖琴|豎琴|lyrics?|lyricist|compos(?:er|ed)|music|arrang(?:er|ement|ed)|produc(?:er|ed|tion)|mix(?:ed|ing)?|master(?:ed|ing)?|record(?:ed|ing)?|vocal(?:s|ist)?|guitar|bass|drums?|piano|keyboard|violin|cello|viola|strings|brass|flute|trumpet|sax(?:ophone)?|translator|subtitle|cover|artwork|design|copyright|staff|pv|mv|movie|video|animation|illustration|illustrator|thanks|written|wrote)[^:：\r\n]{0,4}\s*[:：]").expect("内置静态正则必须可编译")
     });
     re.is_match(text.trim())
 }
@@ -25,8 +25,9 @@ pub fn detect_speaker_prefix(text: &str) -> (Option<String>, String) {
         return (None, trimmed.to_string());
     }
 
-    let re = SPEAKER_PREFIX_RE
-        .get_or_init(|| Regex::new(r"^\s*([^:：\r\n]{1,24}?)\s*[:：]\s*").unwrap());
+    let re = SPEAKER_PREFIX_RE.get_or_init(|| {
+        Regex::new(r"^\s*([^:：\r\n]{1,24}?)\s*[:：]\s*").expect("内置静态正则必须可编译")
+    });
     let Some(caps) = re.captures(trimmed) else {
         return (None, trimmed.to_string());
     };
@@ -36,7 +37,7 @@ pub fn detect_speaker_prefix(text: &str) -> (Option<String>, String) {
     }
 
     let non_speaker = NON_SPEAKER_LABEL_RE.get_or_init(|| {
-        Regex::new(r"(?i)^(?:作词|作詞|作曲|填词|填詞|制作|出品|发行|發行|策划|策劃|监制|監製|混音|母带|母帶|录音|錄音|和声|和聲|翻唱|原曲|歌名|歌曲|专辑|專輯|标题|標題|调教|調教|调声|調聲|曲绘|曲繪|曲絵|绘图|繪圖|画师|畫師|视频|視頻|映像|动画|動畫|演唱|主唱|领唱|領唱|和音|歌词|歌詞|词曲|詞曲|原唱|翻译|翻譯|譯|字幕|后期|後期|压制|壓制|来源|來源|出处|封面|美工|鸣谢|鳴謝|感谢|感謝|宣传|宣傳|赞助|贊助|吉他|贝斯|貝斯|贝司|貝司|鼓|键盘|鍵盤|钢琴|鋼琴|提琴|二胡|琵琶|古筝|古箏|笛子|箫|簫|口琴|萨克斯|薩克斯|小号|小號|长笛|長笛|竖琴|豎琴|artist|album|title|producer|mix|master(?:ing)?|staff|pv|mv|movie|video|animation|illustration|illustrator|lyrics?|lyricist|composer|music|arranger|vocal(?:s|ist)?|guitar|bass|drums?|piano|keyboard|violin|cello|viola|strings|brass|flute|trumpet|sax(?:ophone)?|translator|subtitle|cover|artwork|design|copyright|thanks)$").unwrap()
+        Regex::new(r"(?i)^(?:作词|作詞|作曲|填词|填詞|制作|出品|发行|發行|策划|策劃|监制|監製|混音|母带|母帶|录音|錄音|和声|和聲|翻唱|原曲|歌名|歌曲|专辑|專輯|标题|標題|调教|調教|调声|調聲|曲绘|曲繪|曲絵|绘图|繪圖|画师|畫師|视频|視頻|映像|动画|動畫|演唱|主唱|领唱|領唱|和音|歌词|歌詞|词曲|詞曲|原唱|翻译|翻譯|譯|字幕|后期|後期|压制|壓制|来源|來源|出处|封面|美工|鸣谢|鳴謝|感谢|感謝|宣传|宣傳|赞助|贊助|吉他|贝斯|貝斯|贝司|貝司|鼓|键盘|鍵盤|钢琴|鋼琴|提琴|二胡|琵琶|古筝|古箏|笛子|箫|簫|口琴|萨克斯|薩克斯|小号|小號|长笛|長笛|竖琴|豎琴|artist|album|title|producer|mix|master(?:ing)?|staff|pv|mv|movie|video|animation|illustration|illustrator|lyrics?|lyricist|composer|music|arranger|vocal(?:s|ist)?|guitar|bass|drums?|piano|keyboard|violin|cello|viola|strings|brass|flute|trumpet|sax(?:ophone)?|translator|subtitle|cover|artwork|design|copyright|thanks)$").expect("内置静态正则必须可编译")
     });
     if non_speaker.is_match(name) {
         return (None, trimmed.to_string());
@@ -121,16 +122,20 @@ pub fn is_vocal_parenthetical(content: &str) -> bool {
 /// 拆分主行内嵌的括号和声：`主唱 啦啦啦 (和声 哦哦哦)` → (主唱 啦啦啦, 和声 哦哦哦)。
 /// 假名/谚文括号通常是注音，跳过。
 pub fn split_parenthetical_vocal(text: &str) -> Option<(String, String)> {
-    let re =
-        PARENTHETICAL_VOCAL_RE.get_or_init(|| Regex::new(r"[（(]([^()（）\r\n]+)[)）]").unwrap());
+    let re = PARENTHETICAL_VOCAL_RE
+        .get_or_init(|| Regex::new(r"[（(]([^()（）\r\n]+)[)）]").expect("内置静态正则必须可编译"));
     let mut main_parts = Vec::new();
     let mut duet_parts = Vec::new();
     let mut last_end = 0usize;
     let mut found = false;
 
     for caps in re.captures_iter(text) {
-        let full = caps.get(0).unwrap();
-        let content = caps.get(1).unwrap().as_str().trim();
+        let full = caps.get(0).expect("regex capture group 0 exists");
+        let content = caps
+            .get(1)
+            .expect("regex capture group 1 exists")
+            .as_str()
+            .trim();
         if content.is_empty() {
             continue;
         }
@@ -171,8 +176,8 @@ pub fn has_duet_vocal_evidence(lines: &[ParsedLine]) -> bool {
     let mut plain_row_seen = false;
     let mut prefix_after_plain = false;
     let mut vocal_contents = HashSet::new();
-    let re =
-        PARENTHETICAL_VOCAL_RE.get_or_init(|| Regex::new(r"[（(]([^()（）\r\n]+)[)）]").unwrap());
+    let re = PARENTHETICAL_VOCAL_RE
+        .get_or_init(|| Regex::new(r"[（(]([^()（）\r\n]+)[)）]").expect("内置静态正则必须可编译"));
     for line in lines {
         if line.is_bg {
             continue;
@@ -187,7 +192,11 @@ pub fn has_duet_vocal_evidence(lines: &[ParsedLine]) -> bool {
             plain_row_seen = true;
         }
         for caps in re.captures_iter(&line.text) {
-            let content = caps.get(1).unwrap().as_str().trim();
+            let content = caps
+                .get(1)
+                .expect("regex capture group 1 exists")
+                .as_str()
+                .trim();
             if is_vocal_parenthetical(content)
                 && !contains_kana(content)
                 && !contains_hangul(content)
@@ -484,15 +493,16 @@ pub fn parse_netease_json_word_lrc(raw: &str) -> Vec<ParsedLine> {
 /// Lyricify Quick Export（LQE）与 LyricifyLines（LYL）共用行格式：`[start,end,type]text`。
 /// start/end 为毫秒，type 为演唱者类型（0 主唱、1 背景等）。头部行（如 `[Lyricify Quick Export]`）不含数字参数，自动跳过。
 pub fn parse_lqe_like(raw: &str) -> Vec<ParsedLine> {
-    let marker_re =
-        LQE_LIKE_MARKER_RE.get_or_init(|| Regex::new(r"^\[(\d+),(\d+)(?:,(\d+))?\]").unwrap());
+    let marker_re = LQE_LIKE_MARKER_RE.get_or_init(|| {
+        Regex::new(r"^\[(\d+),(\d+)(?:,(\d+))?\]").expect("内置静态正则必须可编译")
+    });
     let mut result = Vec::new();
     for (index, line) in raw.lines().enumerate() {
         let trimmed = line.trim();
         let Some(caps) = marker_re.captures(trimmed) else {
             continue;
         };
-        let full = caps.get(0).unwrap();
+        let full = caps.get(0).expect("regex capture group 0 exists");
         let Some(start) = caps.get(1).and_then(|s| s.as_str().parse::<i64>().ok()) else {
             continue;
         };

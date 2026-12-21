@@ -546,36 +546,40 @@ async fn direct_link(req: &CloudReq) -> Result<CloudOut, (i32, String)> {
     if !cdn.is_empty() {
         // 5s：移动网络首次连 CDN（DNS+TLS）可能偏慢；探测失败会回退
         // 断流级 dl1，预探必挂，宁可多等几秒（直链 4h 缓存，开销可忽略）。
-        let probe = match reqwest::Client::builder()
-            .timeout(std::time::Duration::from_millis(5000))
-            .build()
-        {
-            Err(e) => Err(format!("client_err({e})")),
-            Ok(c) => {
-                match c
-                    .get(&cdn)
-                    .header("Range", "bytes=0-0")
-                    .header("User-Agent", ua())
-                    .header("Referer", "https://www.aliyundrive.com/")
-                    .send()
-                    .await
-                {
-                    Err(e) => Err(format!(
-                        "err({})",
-                        if e.is_timeout() {
-                            "timeout"
-                        } else if e.is_connect() {
-                            "connect"
-                        } else {
-                            "request"
+        // SSRF 纵深：CDN 地址来自远端 API 响应，探测前按内容类 strict 档校验
+        let probe = match crate::security::ssrf::validate_outbound_url(&cdn).await {
+            Err(e) => Err(format!("ssrf({e})")),
+            Ok(_) => match crate::security::ssrf::outbound_client_builder(true)
+                .timeout(std::time::Duration::from_millis(5000))
+                .build()
+            {
+                Err(e) => Err(format!("client_err({e})")),
+                Ok(c) => {
+                    match c
+                        .get(&cdn)
+                        .header("Range", "bytes=0-0")
+                        .header("User-Agent", ua())
+                        .header("Referer", "https://www.aliyundrive.com/")
+                        .send()
+                        .await
+                    {
+                        Err(e) => Err(format!(
+                            "err({})",
+                            if e.is_timeout() {
+                                "timeout"
+                            } else if e.is_connect() {
+                                "connect"
+                            } else {
+                                "request"
+                            }
+                        )),
+                        Ok(r) => {
+                            let st = r.status();
+                            Ok(st)
                         }
-                    )),
-                    Ok(r) => {
-                        let st = r.status();
-                        Ok(st)
                     }
                 }
-            }
+            },
         };
         match probe {
             Err(note) => cdn_probe = note,

@@ -121,6 +121,8 @@ unsafe fn read_back_channels(renderer: *mut OH_AudioRenderer, fallback: u16) -> 
 
 /// OHAudio 写回调（系统音频线程）：从环形缓冲搬运到设备缓冲，
 /// 不足部分补零（欠载表现为瞬时静音，不撕裂时间轴）。
+// SAFETY: 回调由 OHAudio 在 renderer 生命周期内调用；user_data 是 Arc<PipeShared> 裸指针，
+// renderer 释放前 Arc 保持存活；audio_data 由系统提供且长度由 audio_data_size 给出。
 unsafe extern "C" fn on_write_data(
     _renderer: *mut OH_AudioRenderer,
     user_data: *mut c_void,

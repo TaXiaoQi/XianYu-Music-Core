@@ -65,17 +65,20 @@ fn kg_parse_lyric(str_in: &str) -> LyricResult {
         str_in.strip_prefix(|c: char| c.is_ascii() && !c.is_alphanumeric())
     {
         // Remove [id:$...] header
-        let re = KG_ID_HEADER_RE.get_or_init(|| Regex::new(r"^.*\[id:\$\w+\]\n").unwrap());
+        let re = KG_ID_HEADER_RE
+            .get_or_init(|| Regex::new(r"^.*\[id:\$\w+\]\n").expect("内置静态正则必须可编译"));
         re.replace(stripped, "").to_string()
     } else {
-        let re = KG_ID_HEADER_RE.get_or_init(|| Regex::new(r"^.*\[id:\$\w+\]\n").unwrap());
+        let re = KG_ID_HEADER_RE
+            .get_or_init(|| Regex::new(r"^.*\[id:\$\w+\]\n").expect("内置静态正则必须可编译"));
         re.replace(&str_in, "").to_string()
     };
 
     let mut result = LyricResult::default();
 
     // Extract translation
-    let trans_re = KG_LANGUAGE_RE.get_or_init(|| Regex::new(r"\[language:([\w=\\/+]+)\]").unwrap());
+    let trans_re = KG_LANGUAGE_RE
+        .get_or_init(|| Regex::new(r"\[language:([\w=\\/+]+)\]").expect("内置静态正则必须可编译"));
     let mut work_str = s.clone();
     if let Some(caps) = trans_re.captures(&s) {
         let encoded = &caps[1];
@@ -130,8 +133,10 @@ fn kg_parse_lyric(str_in: &str) -> LyricResult {
     }
 
     // Parse lxlyric from [time,duration] format
-    let time_re = KG_LX_TIME_RE.get_or_init(|| Regex::new(r"\[(\d+),(\d+)\]").unwrap());
-    let word_tag_re = KG_WORD_TAG_RE.get_or_init(|| Regex::new(r"<(\d+,\d+),\d+>").unwrap());
+    let time_re = KG_LX_TIME_RE
+        .get_or_init(|| Regex::new(r"\[(\d+),(\d+)\]").expect("内置静态正则必须可编译"));
+    let word_tag_re = KG_WORD_TAG_RE
+        .get_or_init(|| Regex::new(r"<(\d+,\d+),\d+>").expect("内置静态正则必须可编译"));
 
     let mut lxlyric = work_str.clone();
     let mut line_idx = 0;
@@ -178,7 +183,8 @@ fn kg_parse_lyric(str_in: &str) -> LyricResult {
     lxlyric = decode_html_entities(&lxlyric);
 
     // Generate plain lyric by removing word tags
-    let word_re = KG_WORD_PLAIN_RE.get_or_init(|| Regex::new(r"<\d+,\d+>").unwrap());
+    let word_re =
+        KG_WORD_PLAIN_RE.get_or_init(|| Regex::new(r"<\d+,\d+>").expect("内置静态正则必须可编译"));
     result.lyric = word_re.replace_all(&lxlyric, "").to_string();
     result.lxlyric = lxlyric;
 

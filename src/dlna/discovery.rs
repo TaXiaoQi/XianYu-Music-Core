@@ -9,6 +9,7 @@ pub async fn describe_device(
     client: &reqwest::Client,
     location: &str,
 ) -> Result<DlnaDevice, CoreError> {
+    super::security::validate_lan_url(location).await?;
     let text = client
         .get(location)
         .timeout(std::time::Duration::from_secs(6))

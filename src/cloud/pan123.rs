@@ -655,13 +655,15 @@ fn extract_download_url(data: &Value) -> String {
         }
         Value::Object(_) => {
             for key in ["DownloadUrl", "downloadUrl", "download_url"] {
-                let v = data.get(key);
-                if let Some(Value::String(s)) = v {
+                let Some(v) = data.get(key) else {
+                    continue;
+                };
+                if let Value::String(s) = v {
                     if s.starts_with("http") {
                         return s.clone();
                     }
                     if !s.is_empty() {
-                        let inner = extract_download_url(v.unwrap());
+                        let inner = extract_download_url(v);
                         if !inner.is_empty() {
                             return inner;
                         }

@@ -110,7 +110,12 @@ fn verify_with_public_keys(
     if sig_bytes.len() != 64 {
         return Ok(FallbackVerifyResult::default());
     }
-    let sig = Signature::from_bytes(sig_bytes.as_slice().try_into().unwrap());
+    let sig = Signature::from_bytes(
+        sig_bytes
+            .as_slice()
+            .try_into()
+            .expect("ed25519 signature length checked as 64 bytes"),
+    );
 
     let trimmed_key_id = key_id.map(str::trim).filter(|k| !k.is_empty());
     if let Some(kid) = trimmed_key_id {

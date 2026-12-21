@@ -484,12 +484,12 @@ pub fn local_date_key_at_millis(epoch_ms: i64) -> String {
 /// `"mm:ss"` → 毫秒（Dart `_intervalToMs`）：整串 trim 后须完全匹配
 /// `^(\d+):(\d+)$`，否则返回 0。
 pub fn interval_to_ms(interval: &str) -> i64 {
-    let re = regex::Regex::new(r"^(\d+):(\d+)$").unwrap();
+    let re = regex::Regex::new(r"^(\d+):(\d+)$").expect("内置静态正则必须可编译");
     let Some(m) = re.captures(interval.trim()) else {
         return 0;
     };
-    let minutes: i64 = m.get(1).unwrap().as_str().parse().unwrap_or(0);
-    let seconds: i64 = m.get(2).unwrap().as_str().parse().unwrap_or(0);
+    let minutes: i64 = m.get(1).and_then(|v| v.as_str().parse().ok()).unwrap_or(0);
+    let seconds: i64 = m.get(2).and_then(|v| v.as_str().parse().ok()).unwrap_or(0);
     (minutes * 60 + seconds) * 1000
 }
 

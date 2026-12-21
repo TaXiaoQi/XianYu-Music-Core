@@ -17,6 +17,7 @@ pub async fn soap_call(
     action: &str,
     inner_args: &str,
 ) -> Result<String, CoreError> {
+    super::security::validate_lan_url(control_url).await?;
     let body = envelope(service, action, inner_args);
     let resp = client
         .post(control_url)

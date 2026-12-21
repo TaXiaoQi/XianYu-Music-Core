@@ -41,7 +41,7 @@ pub fn report_playback(
     volume_percent: u8,
     muted: bool,
 ) {
-    let mut snap = snapshot().lock().unwrap();
+    let mut snap = snapshot().lock().unwrap_or_else(|e| e.into_inner());
     snap.state = state;
     snap.position_secs = position_secs.max(0.0);
     snap.duration_secs = duration_secs.max(0.0);
@@ -51,7 +51,7 @@ pub fn report_playback(
 
 /// 清空快照（渲染器关闭时调用，避免残留旧状态）。
 pub fn reset_playback() {
-    *snapshot().lock().unwrap() = Snapshot::default();
+    *snapshot().lock().unwrap_or_else(|e| e.into_inner()) = Snapshot::default();
 }
 
 /// 移动端 DMR 宿主：从 Dart 上报的快照读取状态。
@@ -59,7 +59,7 @@ struct MobileDmrHost;
 
 impl DmrHost for MobileDmrHost {
     fn playback_snapshot(&self) -> DmrPlaybackReport {
-        let snap = snapshot().lock().unwrap();
+        let snap = snapshot().lock().unwrap_or_else(|e| e.into_inner());
         DmrPlaybackReport {
             state: snap.state,
             position_secs: snap.position_secs,
@@ -68,7 +68,7 @@ impl DmrHost for MobileDmrHost {
     }
 
     fn volume_snapshot(&self) -> (u8, bool) {
-        let snap = snapshot().lock().unwrap();
+        let snap = snapshot().lock().unwrap_or_else(|e| e.into_inner());
         (snap.volume_percent, snap.muted)
     }
 }

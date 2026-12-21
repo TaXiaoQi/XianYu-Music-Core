@@ -70,7 +70,7 @@ pub fn looks_like_sheet_link_or_id(keyword: &str) -> bool {
     }
     static PURE_ID: once_cell_lite::OnceCell<Regex> = once_cell_lite::OnceCell::new();
     static LINKISH: once_cell_lite::OnceCell<Regex> = once_cell_lite::OnceCell::new();
-    let pure_id = PURE_ID.get_or_init(|| Regex::new(r"^\d{6,}$").unwrap());
+    let pure_id = PURE_ID.get_or_init(|| Regex::new(r"^\d{6,}$").expect("内置静态正则必须可编译"));
     if pure_id.is_match(&t) {
         return true;
     }
@@ -78,7 +78,7 @@ pub fn looks_like_sheet_link_or_id(keyword: &str) -> bool {
         Regex::new(
             r"https?://|\.com|\.cn|\.cc|netease|kugou|kuwo|qishui|douyin|qq\.com|gcid_|global_collection_id",
         )
-        .unwrap()
+        .expect("static regex must compile")
     });
     linkish.is_match(&t)
 }
@@ -89,7 +89,9 @@ pub fn looks_like_sheet_link_or_id(keyword: &str) -> bool {
 pub fn extract_first_url(text: &str) -> Option<String> {
     static URL_RE: once_cell_lite::OnceCell<Regex> = once_cell_lite::OnceCell::new();
     URL_RE
-        .get_or_init(|| Regex::new(r#"https?://[^\s<>"{}|\\^`\[\]]+"#).unwrap())
+        .get_or_init(|| {
+            Regex::new(r#"https?://[^\s<>"{}|\\^`\[\]]+"#).expect("内置静态正则必须可编译")
+        })
         .find(text)
         .map(|m| m.as_str().to_string())
 }
@@ -103,7 +105,7 @@ pub fn normalize_sheet_link_keyword(input: &str) -> Option<NormalizedSheetLink> 
     // 纯数字 ID 透传（对齐 Dart：`^\d+$` 原样返回，先于 link-like 判定）
     static PURE: once_cell_lite::OnceCell<Regex> = once_cell_lite::OnceCell::new();
     if PURE
-        .get_or_init(|| Regex::new(r"^\d+$").unwrap())
+        .get_or_init(|| Regex::new(r"^\d+$").expect("内置静态正则必须可编译"))
         .is_match(t)
     {
         return Some(NormalizedSheetLink {
@@ -141,7 +143,7 @@ fn match_sheet_patterns(text: &str) -> Option<NormalizedSheetLink> {
     // 酷狗 gcid（桌面 kgGcidRegex `gcid_(\w+)`）：命中则整串透传，
     // ID 保留 gcid_ 前缀。
     if GCID
-        .get_or_init(|| Regex::new(r"gcid_(\w+)").unwrap())
+        .get_or_init(|| Regex::new(r"gcid_(\w+)").expect("内置静态正则必须可编译"))
         .is_match(text)
     {
         return Some(NormalizedSheetLink {
@@ -152,23 +154,27 @@ fn match_sheet_patterns(text: &str) -> Option<NormalizedSheetLink> {
 
     let patterns = PATTERNS.get_or_init(|| {
         vec![
-            Regex::new(r"/playlist/(\d+)").unwrap(),
+            Regex::new(r"/playlist/(\d+)").expect("内置静态正则必须可编译"),
             // 网易短链形态（桌面 wyRegex2 `/playlist/(\d+)/\d+/.+`）：上一条
             // 已是超集，显式列出仅为行为对照。
-            Regex::new(r"/playlist/(\d+)/\d+/.+").unwrap(),
-            Regex::new(r"[?&]id=(\d+)").unwrap(),
-            Regex::new(r"playlistId=(\d+)").unwrap(),
-            Regex::new(r"playlists?_detail/(\d+)").unwrap(),
-            Regex::new(r"/playsquare/(\d+)").unwrap(),
-            Regex::new(r"/(\d+)\.html").unwrap(),
-            Regex::new(r"/special/(?:single/)?(\d+)").unwrap(),
+            Regex::new(r"/playlist/(\d+)/\d+/.+").expect("内置静态正则必须可编译"),
+            Regex::new(r"[?&]id=(\d+)").expect("内置静态正则必须可编译"),
+            Regex::new(r"playlistId=(\d+)").expect("内置静态正则必须可编译"),
+            Regex::new(r"playlists?_detail/(\d+)").expect("内置静态正则必须可编译"),
+            Regex::new(r"/playsquare/(\d+)").expect("内置静态正则必须可编译"),
+            Regex::new(r"/(\d+)\.html").expect("内置静态正则必须可编译"),
+            Regex::new(r"/special/(?:single/)?(\d+)").expect("内置静态正则必须可编译"),
         ]
     });
     for re in patterns {
         if let Some(m) = re.captures(text) {
             return Some(NormalizedSheetLink {
                 platform: platform_from_url(text),
-                id: m.get(1).unwrap().as_str().to_string(),
+                id: m
+                    .get(1)
+                    .expect("regex has capture group 1")
+                    .as_str()
+                    .to_string(),
             });
         }
     }
@@ -231,7 +237,7 @@ pub fn qq_share_link_missing_id(text: &str) -> bool {
     let has_id = ID
         .get_or_init(|| {
             Regex::new(r#"[?&]id=\d+|/playlist/\d+|/playsquare/\d+|"?(disstid|dissid)"?\s*:"#)
-                .unwrap()
+                .expect("内置静态正则必须可编译")
         })
         .is_match(&t);
     !has_id

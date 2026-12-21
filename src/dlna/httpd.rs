@@ -41,21 +41,26 @@ fn not_found() -> Response {
     Response::builder()
         .status(StatusCode::NOT_FOUND)
         .body(Body::empty())
-        .unwrap()
+        .expect("static HTTP response status and headers are valid")
 }
 
 async fn dmr_desc(State(st): State<AppState>) -> Response {
     if st.dmr.enabled.load(Ordering::SeqCst) == 0 {
         return not_found();
     }
-    let udn = st.dmr.udn.lock().unwrap().clone();
-    let name = st.dmr.friendly_name.lock().unwrap().clone();
+    let udn = st.dmr.udn.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let name = st
+        .dmr
+        .friendly_name
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let port = st.dmr.port.load(Ordering::SeqCst);
     Response::builder()
         .status(StatusCode::OK)
         .header("CONTENT-TYPE", "text/xml; charset=\"utf-8\"")
         .body(Body::from(dmr::device_description(&udn, &name, port)))
-        .unwrap()
+        .expect("static HTTP response status and headers are valid")
 }
 
 async fn dmr_scpd(Path(id): Path<String>) -> Response {
@@ -64,7 +69,7 @@ async fn dmr_scpd(Path(id): Path<String>) -> Response {
             .status(StatusCode::OK)
             .header("CONTENT-TYPE", "text/xml; charset=\"utf-8\"")
             .body(Body::from(xml))
-            .unwrap(),
+            .expect("static HTTP response status and headers are valid"),
         None => not_found(),
     }
 }
@@ -165,7 +170,7 @@ mod tests {
     async fn server_binds_and_serves_404_for_disabled_dmr() {
         let (tx, _rx) = tokio::sync::mpsc::channel(4);
         let state = AppState {
-            registry: Arc::new(MediaRegistry::new(reqwest::Client::new())),
+            registry: Arc::new(MediaRegistry::default()),
             dmr: Arc::new(dmr::DmrShared::new(tx)),
         };
         let server = start(state).await.expect("server should bind");
@@ -181,7 +186,7 @@ mod tests {
     async fn media_unknown_token_404() {
         let (tx, _rx) = tokio::sync::mpsc::channel(4);
         let state = AppState {
-            registry: Arc::new(MediaRegistry::new(reqwest::Client::new())),
+            registry: Arc::new(MediaRegistry::default()),
             dmr: Arc::new(dmr::DmrShared::new(tx)),
         };
         let server = start(state).await.expect("server should bind");

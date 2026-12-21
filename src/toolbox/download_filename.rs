@@ -154,7 +154,6 @@ pub fn build_download_filename(
 }
 
 /// 构建下载文件名并解析非冲突完整路径（单次调用）。
-#[allow(clippy::too_many_arguments)]
 pub fn resolve_download_full_path(
     directory: String,
     title: String,

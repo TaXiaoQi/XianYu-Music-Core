@@ -452,7 +452,9 @@ pub fn parse_inline_square_timed_line(line: &str, source_index: usize) -> Option
 /// line_from_paren_word_marks，桌面端归入 Eslrc 逐字源）。
 pub fn parse_paren_word_marks_line(line: &str, source_index: usize) -> Option<ParsedLine> {
     static PAREN_WORD_RE: OnceLock<Regex> = OnceLock::new();
-    let re = PAREN_WORD_RE.get_or_init(|| Regex::new(r"([^()]*)\((\d+),(\d+)(?:,\d+)?\)").unwrap());
+    let re = PAREN_WORD_RE.get_or_init(|| {
+        Regex::new(r"([^()]*)\((\d+),(\d+)(?:,\d+)?\)").expect("内置静态正则必须可编译")
+    });
 
     let marks = collect_markers(line, '[', ']');
     let (_, body_from, line_start) = *marks.first()?;
@@ -518,7 +520,9 @@ pub fn should_use_relative_angle_word_time(line_start_ms: u32, word_times: &[u32
         return false;
     }
     let first = word_times[0];
-    let last = *word_times.last().unwrap();
+    let last = *word_times
+        .last()
+        .expect("word_times non-empty checked above");
     first <= 10 || (first + 500 < line_start_ms && last < line_start_ms + 500)
 }
 

@@ -86,16 +86,16 @@ struct Patterns {
 fn patterns() -> &'static Patterns {
     static PATTERNS: OnceLock<Patterns> = OnceLock::new();
     PATTERNS.get_or_init(|| Patterns {
-        plain_id: Regex::new(r"^(\d+)$").unwrap(),
-        long_id: Regex::new(r"\b\d{10,}\b").unwrap(),
-        url: Regex::new(r"https?://[^\s@]+").unwrap(),
-        playlist_path: Regex::new(r"playlist/([\d]+)").unwrap(),
-        playlist_id: Regex::new(r"[?&]playlist_id=([\d]+)").unwrap(),
-        ugc_video_id: Regex::new(r"[?&]ugc_video_id=([\d]+)").unwrap(),
-        id_param: Regex::new(r"[?&]id=([\d]+)").unwrap(),
-        body_playlist_path: Regex::new(r"playlist/(\d+)").unwrap(),
-        body_playlist_id: Regex::new(r"[?&]playlist_id=(\d+)").unwrap(),
-        body_id_param: Regex::new(r"[?&]id=(\d+)").unwrap(),
+        plain_id: Regex::new(r"^(\d+)$").expect("内置静态正则必须可编译"),
+        long_id: Regex::new(r"\b\d{10,}\b").expect("内置静态正则必须可编译"),
+        url: Regex::new(r"https?://[^\s@]+").expect("内置静态正则必须可编译"),
+        playlist_path: Regex::new(r"playlist/([\d]+)").expect("内置静态正则必须可编译"),
+        playlist_id: Regex::new(r"[?&]playlist_id=([\d]+)").expect("内置静态正则必须可编译"),
+        ugc_video_id: Regex::new(r"[?&]ugc_video_id=([\d]+)").expect("内置静态正则必须可编译"),
+        id_param: Regex::new(r"[?&]id=([\d]+)").expect("内置静态正则必须可编译"),
+        body_playlist_path: Regex::new(r"playlist/(\d+)").expect("内置静态正则必须可编译"),
+        body_playlist_id: Regex::new(r"[?&]playlist_id=(\d+)").expect("内置静态正则必须可编译"),
+        body_id_param: Regex::new(r"[?&]id=(\d+)").expect("内置静态正则必须可编译"),
     })
 }
 

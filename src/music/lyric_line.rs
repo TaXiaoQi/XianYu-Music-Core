@@ -26,43 +26,47 @@ pub struct LyricLine {
 /// `[mm:ss(.frac)]` 行时间戳：`^\[(\d+:\d{2}(?:\.\d+)?)](.*)$`
 fn lrc_line_timestamp_pattern() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^\[(\d+:\d{2}(?:\.\d+)?)\](.*)$").unwrap())
+    RE.get_or_init(|| {
+        Regex::new(r"^\[(\d+:\d{2}(?:\.\d+)?)\](.*)$").expect("内置静态正则必须可编译")
+    })
 }
 
 /// 行内增强时间戳 `<\d+:\d{2}(?:\.\d+)?>`
 fn enhanced_timestamp_pattern() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"<\d+:\d{2}(?:\.\d+)?>").unwrap())
+    RE.get_or_init(|| Regex::new(r"<\d+:\d{2}(?:\.\d+)?>").expect("内置静态正则必须可编译"))
 }
 
 /// lx/kuwo 逐字标记 `<(-?\d+),(-?\d+)(?:,-?\d+)?>`
 fn lx_word_time_pattern() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"<(-?\d+),(-?\d+)(?:,-?\d+)?>").unwrap())
+    RE.get_or_init(|| Regex::new(r"<(-?\d+),(-?\d+)(?:,-?\d+)?>").expect("内置静态正则必须可编译"))
 }
 
 /// 酷狗 krc 行头 `^\[(\d+),(\d+)](.*)$`
 fn krc_line_pattern() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^\[(\d+),(\d+)\](.*)$").unwrap())
+    RE.get_or_init(|| Regex::new(r"^\[(\d+),(\d+)\](.*)$").expect("内置静态正则必须可编译"))
 }
 
 /// 酷狗 krc 逐字标记 `\((-?\d+),(-?\d+)(?:,-?\d+)?\)`
 fn krc_word_time_pattern() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\((-?\d+),(-?\d+)(?:,-?\d+)?\)").unwrap())
+    RE.get_or_init(|| {
+        Regex::new(r"\((-?\d+),(-?\d+)(?:,-?\d+)?\)").expect("内置静态正则必须可编译")
+    })
 }
 
 /// kuwo 偏移标签 `^\[kuwo:\s*(\S+)\s*]`（大小写不敏感）
 fn kuwo_tag_pattern() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?i)^\[kuwo:\s*(\S+)\s*\]").unwrap())
+    RE.get_or_init(|| Regex::new(r"(?i)^\[kuwo:\s*(\S+)\s*\]").expect("内置静态正则必须可编译"))
 }
 
 /// 纯分隔占位行（仅 / \ _ - — – 与空白）
 fn separator_line_pattern() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^\s*[/\\_\-—–]+\s*$").unwrap())
+    RE.get_or_init(|| Regex::new(r"^\s*[/\\_\-—–]+\s*$").expect("内置静态正则必须可编译"))
 }
 
 /// krc 形态探测：任一行含 `[n,d]` 行头且同行有 `(a,b)` 逐字标记。
@@ -403,8 +407,8 @@ fn convert_lx_lyric_impl(lxlyric: &str, adds_line_start: bool) -> String {
             .captures_iter(body)
             .map(|c| {
                 (
-                    c.get(0).unwrap().start(),
-                    c.get(0).unwrap().end(),
+                    c.get(0).expect("regex capture group 0 exists").start(),
+                    c.get(0).expect("regex capture group 0 exists").end(),
                     c[1].parse::<i64>().unwrap_or(0),
                     c[2].parse::<i64>().unwrap_or(0),
                 )
@@ -432,10 +436,9 @@ fn convert_lx_lyric_impl(lxlyric: &str, adds_line_start: bool) -> String {
         if converted_body.is_empty() {
             continue;
         }
-        let final_start = if line_start_str.is_some() && line_start_ms.is_some() {
-            ms_to_timestamp(line_start_ms.unwrap())
-        } else {
-            ms_to_timestamp(entries[0].start_ms)
+        let final_start = match (line_start_str.as_ref(), line_start_ms) {
+            (Some(_), Some(start_ms)) => ms_to_timestamp(start_ms),
+            _ => ms_to_timestamp(entries[0].start_ms),
         };
         result.push(format!("[{final_start}]{converted_body}"));
         converted_count += 1;
@@ -485,8 +488,8 @@ pub fn convert_kugou_krc(krc: &str) -> String {
             .captures_iter(body)
             .map(|c| {
                 (
-                    c.get(0).unwrap().start(),
-                    c.get(0).unwrap().end(),
+                    c.get(0).expect("regex capture group 0 exists").start(),
+                    c.get(0).expect("regex capture group 0 exists").end(),
                     c[1].parse::<i64>().unwrap_or(0),
                     c[2].parse::<i64>().unwrap_or(0),
                 )

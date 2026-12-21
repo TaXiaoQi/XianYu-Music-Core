@@ -46,7 +46,7 @@ impl DmrShared {
     }
 
     fn host(&self) -> Option<Arc<dyn DmrHost>> {
-        self.host.lock().unwrap().clone()
+        self.host.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 }
 
@@ -230,7 +230,7 @@ fn soap_ok(service: &str, action: &str, inner: &str) -> Response {
         .header("CONTENT-TYPE", "text/xml; charset=\"utf-8\"")
         .header("EXT", "")
         .body(Body::from(body))
-        .unwrap()
+        .expect("static HTTP response status and headers are valid")
 }
 
 fn soap_fault(code: u16, desc: &str) -> Response {
@@ -242,7 +242,7 @@ fn soap_fault(code: u16, desc: &str) -> Response {
         .status(StatusCode::INTERNAL_SERVER_ERROR)
         .header("CONTENT-TYPE", "text/xml; charset=\"utf-8\"")
         .body(Body::from(body))
-        .unwrap()
+        .expect("static HTTP response status and headers are valid")
 }
 
 /// 处理 POST /dlna/control/{service}。
@@ -277,8 +277,11 @@ pub async fn handle_control(
             if uri.is_empty() {
                 return soap_fault(UPNP_ERR_TRANSITION, "empty URI");
             }
-            *shared.current_uri.lock().unwrap() = uri.clone();
-            *shared.current_meta.lock().unwrap() = meta.clone();
+            *shared.current_uri.lock().unwrap_or_else(|e| e.into_inner()) = uri.clone();
+            *shared
+                .current_meta
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = meta.clone();
             let title = extract_tag(&meta, "dc:title").unwrap_or_default();
             let artist = extract_tag(&meta, "dc:creator")
                 .or_else(|| extract_tag(&meta, "upnp:artist"))
@@ -332,8 +335,16 @@ pub async fn handle_control(
                 return soap_fault(UPNP_ERR_TRANSITION, "no host");
             };
             let snap = host.playback_snapshot();
-            let uri = shared.current_uri.lock().unwrap().clone();
-            let meta = shared.current_meta.lock().unwrap().clone();
+            let uri = shared
+                .current_uri
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            let meta = shared
+                .current_meta
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
             let inner = format!(
                 "<Track>1</Track>\
                  <TrackDuration>{}</TrackDuration>\
@@ -442,12 +453,12 @@ pub fn handle_event(method: &str) -> Response {
             .header("SID", "uuid:xianyu-dlna-stub")
             .header("TIMEOUT", "Second-1800")
             .body(Body::empty())
-            .unwrap()
+            .expect("static HTTP response status and headers are valid")
     } else {
         Response::builder()
             .status(StatusCode::OK)
             .body(Body::empty())
-            .unwrap()
+            .expect("static HTTP response status and headers are valid")
     }
 }
 
