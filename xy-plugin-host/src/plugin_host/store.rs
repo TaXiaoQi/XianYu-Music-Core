@@ -128,9 +128,15 @@ impl PluginStore {
         let data = Arc::new(Mutex::new(data));
         let state: Arc<(Mutex<PersistState>, Condvar)> =
             Arc::new((Mutex::new(PersistState::default()), Condvar::new()));
-        let persister = path
-            .as_ref()
-            .map(|p| spawn_persister(p.clone(), data.clone(), state.clone()));
+        let persister = path.as_ref().and_then(|p| {
+            match spawn_persister(p.clone(), data.clone(), state.clone()) {
+                Ok(handle) => Some(handle),
+                Err(e) => {
+                    log::warn!("plugin-store: 启动落盘线程失败，持久化已禁用: {e}");
+                    None
+                }
+            }
+        });
         Self {
             data,
             path,
@@ -356,7 +362,7 @@ fn spawn_persister(
     path: std::path::PathBuf,
     data: Arc<Mutex<PluginStoreData>>,
     state: Arc<(Mutex<PersistState>, Condvar)>,
-) -> std::thread::JoinHandle<()> {
+) -> std::io::Result<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
         .name("plugin-store-persist".to_string())
         .spawn(move || loop {
@@ -396,7 +402,6 @@ fn spawn_persister(
             st.persisted = st.persisted.max(generation);
             state.1.notify_all();
         })
-        .expect("spawn plugin-store persister")
 }
 
 impl Drop for PluginStore {

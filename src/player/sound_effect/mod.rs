@@ -37,7 +37,7 @@ use serde::{Deserialize, Serialize};
 // ===== 混响类型 =====
 
 #[derive(Default, Deserialize, Serialize, Hash, Eq, PartialEq, Debug, Clone)]
-#[serde(rename_all = "lowercase")] // 实现
+#[serde(rename_all = "lowercase")]
 pub enum ReverbKind {
     // 混响类型
     #[default]
@@ -47,7 +47,7 @@ pub enum ReverbKind {
 }
 
 #[derive(Default, Deserialize, Serialize, Eq, PartialEq, Debug, Clone)]
-#[serde(rename_all = "lowercase")] // 实现
+#[serde(rename_all = "lowercase")]
 pub enum SpatialMode {
     // 空间模式
     #[default]
@@ -59,7 +59,7 @@ pub enum SpatialMode {
 }
 
 #[derive(Default, Deserialize, Serialize, Eq, PartialEq, Debug, Clone)]
-#[serde(rename_all = "lowercase")] // 实现
+#[serde(rename_all = "lowercase")]
 pub enum DistortionType {
     // 失真类型
     #[default]
@@ -68,7 +68,7 @@ pub enum DistortionType {
 }
 
 #[derive(Default, Deserialize, Serialize, Eq, PartialEq, Debug, Clone)]
-#[serde(rename_all = "lowercase")] // 实现
+#[serde(rename_all = "lowercase")]
 pub enum DelayType {
     // 延迟类型
     #[default]

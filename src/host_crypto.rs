@@ -13,6 +13,8 @@
 
 use aes::cipher::{block_padding::Pkcs7, BlockEncrypt, BlockEncryptMut, KeyInit, KeyIvInit};
 use base64::Engine as _;
+
+use crate::error::CoreError;
 use num_bigint::BigUint;
 use sha1::{Digest, Sha1};
 
@@ -155,18 +157,18 @@ pub fn weapi_encrypt_with_key(payload: &str, key_bytes: &[u8; 16]) -> (String, S
     (params, enc_sec_key)
 }
 
-pub fn random_weapi_key() -> [u8; 16] {
+pub fn random_weapi_key() -> Result<[u8; 16], CoreError> {
     let mut key_bytes = [0u8; 16];
-    getrandom::fill(&mut key_bytes).expect("OS random source is available for WEAPI key");
+    getrandom::fill(&mut key_bytes).map_err(|e| format!("系统随机源不可用: {e}"))?;
     for b in key_bytes.iter_mut() {
         *b = BASE62[(*b as usize) % 62];
     }
-    key_bytes
+    Ok(key_bytes)
 }
 
-pub fn weapi_encrypt(payload: &str) -> (String, String) {
-    let key_bytes = random_weapi_key();
-    weapi_encrypt_with_key(payload, &key_bytes)
+pub fn weapi_encrypt(payload: &str) -> Result<(String, String), CoreError> {
+    let key_bytes = random_weapi_key()?;
+    Ok(weapi_encrypt_with_key(payload, &key_bytes))
 }
 
 /// SHA-256 hex（插件/脚本哈希、测试对照等通用用途）。
@@ -266,11 +268,11 @@ mod tests {
 
     #[test]
     fn test_weapi_random_key_shape() {
-        let (params, enc_sec_key) = weapi_encrypt(r#"{"ids":"[1]"}"#);
+        let (params, enc_sec_key) = weapi_encrypt(r#"{"ids":"[1]"}"#).unwrap();
         assert!(!params.is_empty());
         assert_eq!(enc_sec_key.len(), 256);
         assert!(enc_sec_key.chars().all(|c| c.is_ascii_hexdigit()));
-        let key = random_weapi_key();
+        let key = random_weapi_key().unwrap();
         assert!(key.iter().all(|b| BASE62.contains(b)));
     }
 

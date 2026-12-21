@@ -198,7 +198,7 @@ impl SsdpAdvertiser {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         super::spawn::spawn_persistent(async move {
             let _ = run_advertiser(cfg, shutdown_rx, ready_tx).await;
-        });
+        })?;
         ready_rx
             .await
             .map_err(|_| "SSDP 任务启动失败".to_string())??;

@@ -85,14 +85,17 @@ fn evict_url_cache(cache: &mut HashMap<String, CacheEntry>, now: Instant) {
 
 // ==================== HTTP ====================
 
-static HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+static HTTP_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
 
-fn http_client() -> &'static reqwest::Client {
-    HTTP_CLIENT.get_or_init(|| {
-        crate::security::ssrf::outbound_client_builder(true)
-            .build()
-            .expect("failed to build url_resolver reqwest client")
-    })
+fn http_client() -> Result<&'static reqwest::Client, CoreError> {
+    HTTP_CLIENT
+        .get_or_init(|| {
+            crate::security::ssrf::outbound_client_builder(true)
+                .build()
+                .map_err(|e| format!("url_resolver HTTP client 构建失败: {e}"))
+        })
+        .as_ref()
+        .map_err(|e| CoreError::from(e.clone()))
 }
 
 // ==================== Cover URL Resolution ====================
@@ -100,7 +103,7 @@ fn http_client() -> &'static reqwest::Client {
 /// 通过 HTTP 请求获取文本响应（用于 KW 封面 URL）
 async fn http_get_text(url: &str, headers: &[(&str, &str)]) -> Result<(u16, String), CoreError> {
     crate::security::ssrf::validate_outbound_url_strict(url).await?;
-    let client = http_client();
+    let client = http_client()?;
 
     let mut req = client.get(url).timeout(Duration::from_secs(10));
     for (key, value) in headers {
@@ -119,7 +122,7 @@ async fn http_post_json(
     headers: &[(&str, &str)],
 ) -> Result<serde_json::Value, CoreError> {
     crate::security::ssrf::validate_outbound_url_strict(url).await?;
-    let client = http_client();
+    let client = http_client()?;
 
     let mut req = client
         .post(url)

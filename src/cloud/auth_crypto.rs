@@ -117,7 +117,7 @@ pub fn aes_ecb_pkcs7_encrypt(key: &[u8], data: &[u8]) -> Result<Vec<u8>, CoreErr
         ));
     }
     fn ecb_encrypt<C: BlockEncrypt + KeyInit>(key: &[u8], data: &mut [u8]) {
-        let cipher = C::new_from_slice(key).expect("AES-128-CBC key is exactly 16 bytes");
+        let cipher = C::new_from_slice(key).expect("AES-ECB key length is validated by the caller");
         for chunk in data.as_chunks_mut::<16>().0 {
             cipher.encrypt_block(GenericArray::from_mut_slice(chunk));
         }

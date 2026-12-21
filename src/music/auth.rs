@@ -530,7 +530,9 @@ async fn do_signed_post(
         })?;
         return Ok(payload);
     }
-    unreachable!("重试循环两次尝试内必然返回")
+    Err(CoreError::from(format!(
+        "请求失败（action={action}）：重试次数耗尽"
+    )))
 }
 
 /// 保存认证凭证：token 与 user JSON 均写入 auth 目录文件。

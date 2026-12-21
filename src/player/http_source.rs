@@ -26,16 +26,19 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// HTTP 源专用 runtime：单 worker 足够（同一时刻每首歌一个流）。
-static HTTP_RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+static HTTP_RT: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
 
-fn http_runtime() -> &'static tokio::runtime::Runtime {
-    HTTP_RT.get_or_init(|| {
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .expect("HTTP 源 tokio runtime 构建失败")
-    })
+fn http_runtime() -> Result<&'static tokio::runtime::Runtime, CoreError> {
+    HTTP_RT
+        .get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .map_err(|e| format!("HTTP 源 tokio runtime 构建失败: {e}"))
+        })
+        .as_ref()
+        .map_err(|e| CoreError::from(e.clone()))
 }
 
 fn io_err(e: impl std::fmt::Display) -> io::Error {
@@ -85,7 +88,7 @@ impl HttpSeekableReader {
             .build()
             .map_err(|e| format!("HTTP client 构建失败: {e}"))?;
 
-        let rr = http_runtime().block_on(Self::request_range(&client, url, 0))?;
+        let rr = http_runtime()?.block_on(Self::request_range(&client, url, 0))?;
         Ok(Self {
             url: url.to_string(),
             client,
@@ -142,7 +145,10 @@ impl HttpSeekableReader {
             Some(r) => r,
             None => return Ok(None),
         };
-        let chunk = http_runtime().block_on(resp.chunk()).map_err(io_err)?;
+        let chunk = http_runtime()
+            .map_err(io_err)?
+            .block_on(resp.chunk())
+            .map_err(io_err)?;
         Ok(chunk)
     }
 
@@ -165,6 +171,7 @@ impl HttpSeekableReader {
         inner.resp = None;
         inner.pending = Bytes::new();
         let rr = http_runtime()
+            .map_err(io_err)?
             .block_on(Self::request_range(client, url, inner.pos))
             .map_err(io_err)?;
         if rr.total.is_some() {

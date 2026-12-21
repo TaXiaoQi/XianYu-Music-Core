@@ -12,6 +12,7 @@ use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 
 static CLIENT_OVERRIDE: OnceLock<Client> = OnceLock::new();
+static DEFAULT_CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
 
 /// 允许嵌入方在启动早期覆盖共享客户端（桌面端注入带系统代理支持的
 /// netproxy 客户端）。仅第一次调用生效，重复调用返回 `Err(客户端)`。
@@ -19,21 +20,22 @@ pub fn override_shared_client(client: Client) -> Result<(), Client> {
     CLIENT_OVERRIDE.set(client)
 }
 
-pub fn shared_client() -> &'static Client {
-    // shared_client
+pub fn shared_client() -> Result<&'static Client, CoreError> {
     if let Some(client) = CLIENT_OVERRIDE.get() {
-        return client;
+        return Ok(client);
     }
-    static CLIENT: OnceLock<Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        // SSRF 纵深：重定向目标做统一出站校验 + DNS pinning（WebDAV 属 lenient 档）
-        crate::security::ssrf::outbound_client_builder(false)
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(300))
-            .pool_max_idle_per_host(4)
-            .build()
-            .expect("build webdav http client")
-    })
+    DEFAULT_CLIENT
+        .get_or_init(|| {
+            // SSRF 纵深：重定向目标做统一出站校验 + DNS pinning（WebDAV 属 lenient 档）
+            crate::security::ssrf::outbound_client_builder(false)
+                .connect_timeout(Duration::from_secs(10))
+                .timeout(Duration::from_secs(300))
+                .pool_max_idle_per_host(4)
+                .build()
+                .map_err(|e| format!("WebDAV HTTP client 构建失败: {e}"))
+        })
+        .as_ref()
+        .map_err(|e| CoreError::from(e.clone()))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -410,7 +412,7 @@ pub async fn list_directory(
 pub async fn collect_audio_files(
     source: &RemoteSourceCredentials,
 ) -> Result<Vec<RemoteFileEntry>, CoreError> {
-    let client = shared_client();
+    let client = shared_client()?;
     let mut queue = VecDeque::from(["/".to_string()]);
     let mut files = Vec::new();
 
@@ -428,7 +430,7 @@ pub async fn collect_audio_files(
 }
 
 pub async fn test_connection(source: &RemoteSourceCredentials) -> Result<(), CoreError> {
-    let client = shared_client();
+    let client = shared_client()?;
     list_directory(client, source, "/").await?;
     Ok(())
 }
@@ -437,7 +439,7 @@ pub async fn read_text_file(
     source: &RemoteSourceCredentials,
     path: &str,
 ) -> Result<Option<String>, CoreError> {
-    let client = shared_client();
+    let client = shared_client()?;
     let response = auth_request(client.get(build_url(source, path)), source)
         .send()
         .await
@@ -468,7 +470,7 @@ pub async fn download_small_file(
     remote_path: &str,
     max_bytes: usize,
 ) -> Option<Vec<u8>> {
-    let client = shared_client();
+    let client = shared_client().ok()?;
     let request = client.get(build_url(source, remote_path));
     let response = auth_request(request, source).send().await.ok()?;
     if !response.status().is_success() {
@@ -492,7 +494,7 @@ pub async fn download_file_to_path(
     target_path: &Path,
     mut on_progress: impl FnMut(u64, Option<u64>) + Send,
 ) -> Result<(), CoreError> {
-    let client = shared_client();
+    let client = shared_client()?;
     let existing_bytes = tokio::fs::metadata(target_path)
         .await
         .map(|metadata| metadata.len())

@@ -242,7 +242,7 @@ async fn fetch_wy_music_detail_list(ids: &[String]) -> Result<Vec<PlaylistSong>,
         );
         let ids_value = format!("[{}]", ids.join(","));
         let payload = json!({ "c": c_value, "ids": ids_value }).to_string();
-        let (params, enc_sec_key) = crate::host_crypto::weapi_encrypt(&payload);
+        let (params, enc_sec_key) = crate::host_crypto::weapi_encrypt(&payload)?;
 
         let request_body = format!(
             "params={}&encSecKey={}",

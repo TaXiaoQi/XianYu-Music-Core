@@ -123,7 +123,7 @@ pub async fn start(state: AppState) -> Result<HttpServer, CoreError> {
     super::spawn::spawn_persistent(async move {
         let result = bind_and_serve(app).await;
         let _ = ready_tx.send(result);
-    });
+    })?;
     let (port, shutdown_tx) = ready_rx
         .await
         .map_err(|_| "httpd 任务启动失败".to_string())??;
