@@ -108,12 +108,8 @@ impl PhaseVocoder {
         self.marked_abs = 0;
         self.flushed = false;
         for ch in 0..self.channels {
-            for v in &mut self.prev_phase[ch] {
-                *v = 0.0;
-            }
-            for v in &mut self.synth_phase[ch] {
-                *v = 0.0;
-            }
+            self.prev_phase[ch].fill(0.0);
+            self.synth_phase[ch].fill(0.0);
             self.prev_rms[ch] = 0.0;
         }
     }

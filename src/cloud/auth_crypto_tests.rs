@@ -24,7 +24,7 @@ fn aes_ecb_pkcs7_fips197_vector() {
     use aes::cipher::generic_array::GenericArray;
     use aes::cipher::{BlockDecrypt, KeyInit};
     let dec = aes::Aes128::new_from_slice(&key).unwrap();
-    for chunk in out.chunks_exact_mut(16) {
+    for chunk in out.as_chunks_mut::<16>().0 {
         dec.decrypt_block(GenericArray::from_mut_slice(chunk));
     }
     let pad = *out.last().unwrap() as usize;
@@ -41,7 +41,7 @@ fn aes_ecb_pkcs7_b64_string() {
     use aes::cipher::generic_array::GenericArray;
     use aes::cipher::{BlockDecrypt, KeyInit};
     let dec = aes::Aes128::new_from_slice(b"0123456789abcdef").unwrap();
-    for chunk in raw.chunks_exact_mut(16) {
+    for chunk in raw.as_chunks_mut::<16>().0 {
         dec.decrypt_block(GenericArray::from_mut_slice(chunk));
     }
     assert_eq!(raw[5..], [11u8; 11]);

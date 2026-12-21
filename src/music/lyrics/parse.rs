@@ -113,10 +113,7 @@ pub fn is_vocal_parenthetical(content: &str) -> bool {
         "前奏",
         "尾奏",
     ];
-    if trimmed.chars().count() <= 6 && !known_labels.contains(&lower.as_str()) {
-        return true;
-    }
-    false
+    trimmed.chars().count() <= 6 && !known_labels.contains(&lower.as_str())
 }
 
 /// 拆分主行内嵌的括号和声：`主唱 啦啦啦 (和声 哦哦哦)` → (主唱 啦啦啦, 和声 哦哦哦)。

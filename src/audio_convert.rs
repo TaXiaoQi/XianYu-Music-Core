@@ -707,20 +707,20 @@ fn decode_ape_pcm(src: &Path) -> Result<(u32, u16, Vec<f32>), CoreError> {
             .decode_frame(frame)
             .map_err(|e| format!("APE frame {frame}: {e}"))?;
         if bits == 16 {
-            for chunk in pcm.chunks_exact(2) {
-                let v = i16::from_le_bytes([chunk[0], chunk[1]]);
+            for chunk in pcm.as_chunks::<2>().0 {
+                let v = i16::from_le_bytes(*chunk);
                 all.push(v as f32 / 32768.0);
             }
         } else if bits == 24 {
-            for chunk in pcm.chunks_exact(3) {
+            for chunk in pcm.as_chunks::<3>().0 {
                 let mut b = [0u8; 4];
                 b[..3].copy_from_slice(chunk);
                 let v = i32::from_le_bytes(b) >> 8;
                 all.push(v as f32 / 8388608.0);
             }
         } else if bits == 32 {
-            for chunk in pcm.chunks_exact(4) {
-                let v = i32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            for chunk in pcm.as_chunks::<4>().0 {
+                let v = i32::from_le_bytes(*chunk);
                 all.push(v as f32 / 2147483648.0);
             }
         } else {

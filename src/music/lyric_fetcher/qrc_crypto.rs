@@ -220,13 +220,12 @@ pub fn qrc_decrypt(encrypted_hex: &str) -> Result<String, CoreError> {
     let subkeys1 = qrc_subkeys(&QRC_KEY1, true);
     let subkeys2 = qrc_subkeys(&QRC_KEY2, false);
     let subkeys3 = qrc_subkeys(&QRC_KEY3, true);
-    for chunk in encrypted_bytes.chunks_exact_mut(8) {
-        let mut block = [0u8; 8];
-        block.copy_from_slice(chunk);
+    for chunk in encrypted_bytes.as_chunks_mut::<8>().0 {
+        let mut block = *chunk;
         block = qrc_des_step(block, &subkeys1);
         block = qrc_des_step(block, &subkeys2);
         block = qrc_des_step(block, &subkeys3);
-        chunk.copy_from_slice(&block);
+        *chunk = block;
     }
 
     for bytes in [
