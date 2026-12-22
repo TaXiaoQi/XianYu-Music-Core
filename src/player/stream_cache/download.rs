@@ -12,10 +12,35 @@ pub fn start_streaming_download(
     ekey: Option<&str>,
     cek: Option<&str>,
 ) -> Result<StreamingTempFileState, CoreError> {
+    start_streaming_download_with_options(url, headers, user_agent, ekey, cek, false, None)
+}
+
+/// MV / 视频流缓存入口：允许 video/* 内容类型并跳过音频头魔数校验。
+pub fn start_streaming_download_video(
+    url: &str,
+    headers: Option<&std::collections::HashMap<String, String>>,
+    user_agent: Option<&str>,
+) -> Result<StreamingTempFileState, CoreError> {
+    start_streaming_download_with_options(url, headers, user_agent, None, None, true, None)
+}
+
+/// 流式缓存通用入口：支持视频流与稳定 cache_key（如 cloud:// 直链）。
+pub fn start_streaming_download_with_options(
+    url: &str,
+    headers: Option<&std::collections::HashMap<String, String>>,
+    user_agent: Option<&str>,
+    ekey: Option<&str>,
+    cek: Option<&str>,
+    allow_video: bool,
+    cache_key: Option<&str>,
+) -> Result<StreamingTempFileState, CoreError> {
     // Rust 端 URL 清洗：移除插件可能返回的反引号、引号、逗号等脏字符
     let cleaned_url = sanitize_stream_url(url);
     let url = cleaned_url.as_str();
-    let hash = url_hash(url);
+    let hash = match cache_key {
+        Some(k) if !k.trim().is_empty() => url_hash(&format!("cloud::{}", k)),
+        _ => url_hash(url),
+    };
     let mut mgr = cache().lock().map_err(|e| e.to_string())?;
 
     // 已有缓存：检查是否下载完成
@@ -196,6 +221,7 @@ pub fn start_streaming_download(
             dl_cenc_metadata,
             dl_cenc_streaming,
             dl_content_length,
+            allow_video,
         ));
     });
 
@@ -296,6 +322,7 @@ async fn download_thread(
     cenc_metadata: Arc<std::sync::Mutex<Option<crate::player::cenc::CencMetadata>>>,
     cenc_streaming: Arc<AtomicBool>,
     content_length_shared: Arc<AtomicU64>,
+    allow_video: bool,
 ) {
     let fail_download = |reason: &str, bytes_written: u64| {
         downloaded_bytes.store(bytes_written, Ordering::Relaxed);
@@ -436,6 +463,21 @@ async fn download_thread(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_lowercase();
+    if allow_video {
+        let trimmed_ct = content_type.trim();
+        let media_ok = trimmed_ct.is_empty()
+            || trimmed_ct.starts_with("video/")
+            || trimmed_ct.starts_with("audio/")
+            || trimmed_ct.contains("octet-stream")
+            || trimmed_ct.contains("mpegurl");
+        if !media_ok {
+            fail_download(
+                &format!("服务器返回非媒体内容 (Content-Type: {})", content_type),
+                0,
+            );
+            return;
+        }
+    }
     let is_non_audio = content_type.contains("text/html")
         || content_type.contains("application/json")
         || content_type.contains("text/plain")
@@ -657,7 +699,7 @@ async fn download_thread(
     // 即使 Content-Type 为 audio/mpeg，仍可能返回非音频数据（如 vkey 过期时的错误响应）
     // 注意：当 ekey 存在时（QMC 加密音源），文件头是加密数据而非有效音频头，跳过此验证
     let has_ekey = ekey.lock().map(|e| e.is_some()).unwrap_or(false);
-    if !has_ekey {
+    if !has_ekey && !allow_video {
         if let Ok(mut verify_file) = File::open(&path) {
             let mut header = [0u8; 16];
             let header_len = verify_file.read(&mut header).unwrap_or(0);

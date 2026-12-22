@@ -357,14 +357,28 @@ pub fn max_cache_size() -> u64 {
 /// 默认 temp_dir 在 Android 不可持久，且该函数在 cache() 初始化前必须生效）。
 static CACHE_DIR_OVERRIDE: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
 
-/// 设置缓存目录覆盖。须在首次触碰流缓存（cache() 初始化）之前调用。
+/// 设置缓存目录覆盖；传入空字符串表示恢复默认目录。
 pub fn set_cache_dir_override(path: String) {
-    let dir = PathBuf::from(&path);
-    let _ = std::fs::create_dir_all(&dir);
     let cell = CACHE_DIR_OVERRIDE.get_or_init(|| Mutex::new(None));
     if let Ok(mut guard) = cell.lock() {
+        if path.trim().is_empty() {
+            *guard = None;
+            return;
+        }
+        let dir = PathBuf::from(&path);
+        let _ = std::fs::create_dir_all(&dir);
         *guard = Some(dir);
     }
+}
+
+/// 兼容桌面端命名：空字符串恢复默认缓存目录。
+pub fn set_cache_dir(path: &str) {
+    set_cache_dir_override(path.to_string());
+}
+
+/// 当前生效的缓存目录字符串。
+pub fn get_cache_dir_str() -> String {
+    cache_dir().to_string_lossy().into_owned()
 }
 
 /// 持久化缓存目录：
@@ -400,6 +414,104 @@ pub fn url_hash(url: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(url.as_bytes());
     hex::encode(&hasher.finalize()[..16])
+}
+
+/// 统一缓存 key：清洗 URL 后取 hash（MV 缓存/外部模块共用）。
+pub fn stream_cache_key(url: &str) -> String {
+    url_hash(&sanitize_stream_url(url))
+}
+
+/// 缓存条目实时快照（供云盘元数据探测/外部模块读取进度）。
+pub struct CacheEntrySnapshot {
+    pub path: String,
+    pub downloaded_bytes: u64,
+    /// Content-Length 实时原子位（0 = 未知）。
+    pub total_bytes: u64,
+    pub complete: bool,
+    pub failed: bool,
+}
+
+pub fn cache_entry_snapshot(url: &str) -> Option<CacheEntrySnapshot> {
+    let hash = stream_cache_key(url);
+    let mgr = cache().lock().unwrap_or_else(|e| e.into_inner());
+    let entry = mgr.entries.get(&hash)?;
+    Some(CacheEntrySnapshot {
+        path: entry.path.to_string_lossy().into_owned(),
+        downloaded_bytes: entry.downloaded_bytes.load(Ordering::Relaxed),
+        total_bytes: entry.content_length_shared.load(Ordering::Relaxed),
+        complete: entry.download_complete.load(Ordering::Relaxed),
+        failed: entry.download_failed.load(Ordering::Relaxed),
+    })
+}
+
+/// MV 缓存状态查询（与 stream_cache_key 同口径）。
+pub struct MvCacheStatus {
+    pub complete: bool,
+}
+
+pub fn mv_cache_status(url: &str) -> MvCacheStatus {
+    let hash = stream_cache_key(url);
+    let mgr = cache().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(entry) = mgr.entries.get(&hash) {
+        let complete = entry.download_complete.load(Ordering::Relaxed)
+            && !entry.download_failed.load(Ordering::Relaxed);
+        return MvCacheStatus { complete };
+    }
+    MvCacheStatus { complete: false }
+}
+
+/// 读取缓存当前前缀内的 [offset, offset+max_len) 数据。
+/// 未命中/失败/超出已下载范围返回 Err，由调用方回退上游。
+pub fn cache_read_range(url: &str, offset: u64, max_len: usize) -> Result<Vec<u8>, CoreError> {
+    if max_len == 0 {
+        return Ok(Vec::new());
+    }
+    let hash = stream_cache_key(url);
+    let (path, readable) = {
+        let mut mgr = cache().lock().map_err(|e| e.to_string())?;
+        let entry = mgr.entries.get_mut(&hash).ok_or("缓存不存在")?;
+        if entry.download_failed.load(Ordering::Relaxed) {
+            return Err(CoreError::from("缓存下载失败".to_string()));
+        }
+        let downloaded = entry.downloaded_bytes.load(Ordering::Relaxed);
+        if offset >= downloaded {
+            return Err(CoreError::from("读取范围超出已缓存数据".to_string()));
+        }
+        entry.last_accessed = SystemTime::now();
+        (entry.path.clone(), downloaded - offset)
+    };
+    let want = (max_len as u64).min(readable) as usize;
+    let mut file = File::open(&path).map_err(|e| format!("打开缓存文件失败: {}", e))?;
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|e| format!("定位缓存文件失败: {}", e))?;
+    let mut buf = vec![0u8; want];
+    file.read_exact(&mut buf)
+        .map_err(|e| format!("读取缓存数据失败: {}", e))?;
+    Ok(buf)
+}
+
+/// 已完成的缓存文件句柄（打开即刷新 LRU 访问时间）。
+pub struct CompletedCacheFile {
+    pub file: File,
+    pub size: u64,
+}
+
+pub fn open_completed_cache(url: &str) -> Result<CompletedCacheFile, CoreError> {
+    let hash = stream_cache_key(url);
+    let (path, size) = {
+        let mut mgr = cache().lock().map_err(|e| e.to_string())?;
+        let entry = mgr.entries.get_mut(&hash).ok_or("缓存不存在")?;
+        if !entry.download_complete.load(Ordering::Relaxed)
+            || entry.download_failed.load(Ordering::Relaxed)
+            || entry.size == 0
+        {
+            return Err(CoreError::from("缓存未下载完成".to_string()));
+        }
+        entry.last_accessed = SystemTime::now();
+        (entry.path.clone(), entry.size)
+    };
+    let file = File::open(&path).map_err(|e| format!("打开缓存文件失败: {}", e))?;
+    Ok(CompletedCacheFile { file, size })
 }
 
 /// 等待最小缓冲就绪（在 commands.rs 的 async 上下文中用 tokio::time::sleep 轮询）
