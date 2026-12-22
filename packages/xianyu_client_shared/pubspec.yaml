@@ -1,0 +1,16 @@
+name: xianyu_client_shared
+description: 弦予音乐移动端 / 手表端共享的 Dart 安全存储、链路加密与试用状态工具
+publish_to: none
+version: 0.1.0
+
+environment:
+  sdk: ">=3.11.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  crypto: ^3.0.0
+  encrypt: ^5.0.3
+  flutter_secure_storage: ^11.2.0
+  pointycastle: ^3.9.1
+  shared_preferences: ^2.3.0
