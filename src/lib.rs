@@ -37,5 +37,6 @@ pub mod settings_sync; // 设置同步
 pub mod statistics; // 听歌统计
 pub mod sync; // 自动同步触发面：DirtySection 枚举/防抖常量/变更→同步域映射单点
 pub mod toolbox; // 下载 / 重命名 / QMC 解密等工具
+pub mod trial; // 30 天全功能试用状态计算（本地 + 服务端时间合并）
 pub mod validation; // 账号字段校验单点实现
 pub mod version; // 版本号比较
