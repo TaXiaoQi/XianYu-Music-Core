@@ -88,20 +88,40 @@ fn decode_text_body(bytes: &[u8], content_type: Option<&String>) -> String {
     encoding.decode(bytes).0.into_owned()
 }
 
+pub type HttpClientFactory = Arc<dyn Fn(usize) -> Result<reqwest::Client, String> + Send + Sync>;
+
 pub struct HttpBridge {
     store: Arc<PluginStore>,
     clients: Mutex<HashMap<usize, reqwest::Client>>,
     /// 确定性 TLS 失败负缓存：host:port → (冷却截止时刻, 首次错误文本)
     cert_failures: Mutex<HashMap<String, (Instant, String)>>,
+    /// 宿主自定义 HTTP 客户端工厂（如桌面端注入系统代理）；为空用默认 SSRF builder
+    client_factory: Option<HttpClientFactory>,
 }
 
 impl HttpBridge {
     pub fn new(store: Arc<PluginStore>) -> Self {
+        Self::with_factory(store, None)
+    }
+
+    pub fn with_factory(
+        store: Arc<PluginStore>,
+        client_factory: Option<HttpClientFactory>,
+    ) -> Self {
         Self {
             store,
             clients: Mutex::new(HashMap::new()),
             cert_failures: Mutex::new(HashMap::new()),
+            client_factory,
         }
+    }
+
+    /// 清空已缓存的 HTTP client（宿主切换代理配置后调用）
+    pub fn clear_clients(&self) {
+        self.clients
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
     }
 
     /// 命中证书失败冷却窗口则返回缓存的错误文本（本次请求直接短路）
@@ -136,22 +156,26 @@ impl HttpBridge {
                 return Ok(client.clone());
             }
         }
-        let policy = if redirect_limit == 0 {
-            reqwest::redirect::Policy::none()
+        let client = if let Some(factory) = &self.client_factory {
+            factory(redirect_limit).map_err(HostError::new)?
         } else {
-            // 跟随重定向，显式上限 + 每个跳转目标都需通过 SSRF 校验
-            crate::ssrf::limited_redirect_policy(
-                redirect_limit,
-                crate::ssrf::redirect_target_allowed,
-            )
+            let policy = if redirect_limit == 0 {
+                reqwest::redirect::Policy::none()
+            } else {
+                // 跟随重定向，显式上限 + 每个跳转目标都需通过 SSRF 校验
+                crate::ssrf::limited_redirect_policy(
+                    redirect_limit,
+                    crate::ssrf::redirect_target_allowed,
+                )
+            };
+            crate::ssrf::outbound_client_builder_with_redirect(false, policy)
+                .gzip(true)
+                .brotli(true)
+                .deflate(true)
+                .user_agent(USER_AGENT)
+                .build()
+                .map_err(|e| HostError::from(e.to_string()))?
         };
-        let client = crate::ssrf::outbound_client_builder_with_redirect(false, policy)
-            .gzip(true)
-            .brotli(true)
-            .deflate(true)
-            .user_agent(USER_AGENT)
-            .build()
-            .map_err(|e| e.to_string())?;
         let mut clients = self.clients.lock().unwrap_or_else(|e| e.into_inner());
         // HashMap::entry 仍可能因并发插入覆盖；用 entry 保持已有连接池。
         Ok(clients.entry(redirect_limit).or_insert(client).clone())

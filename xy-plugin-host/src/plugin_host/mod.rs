@@ -41,7 +41,7 @@ use rquickjs::{
 };
 use tokio::sync::Mutex as AsyncMutex;
 
-pub use http::HttpBridge;
+pub use http::{HttpBridge, HttpClientFactory};
 pub use store::{CookieEntry, PluginStore};
 
 pub const HOST_SHIM_JS: &str = include_str!("host_shim.js");
@@ -225,8 +225,17 @@ async fn stop_worker(plugin_id: &str, worker: &Arc<PluginWorker>) {
 
 impl PluginEngine {
     pub fn new(store_path: Option<std::path::PathBuf>) -> Self {
+        Self::with_http_factory(store_path, None)
+    }
+
+    /// 构造插件引擎并允许宿主注入自定义 HTTP 客户端工厂
+    /// （桌面端用它接入系统代理，同时仍由调用方复用 SSRF/DNS pinning 策略）。
+    pub fn with_http_factory(
+        store_path: Option<std::path::PathBuf>,
+        client_factory: Option<HttpClientFactory>,
+    ) -> Self {
         let store = Arc::new(PluginStore::load(store_path));
-        let http = Arc::new(HttpBridge::new(store.clone()));
+        let http = Arc::new(HttpBridge::with_factory(store.clone(), client_factory));
         Self {
             http,
             store,
@@ -237,6 +246,11 @@ impl PluginEngine {
 
     pub fn store(&self) -> &Arc<PluginStore> {
         &self.store
+    }
+
+    /// 代理配置变化后清空插件 HTTP client 缓存
+    pub fn clear_http_clients(&self) {
+        self.http.clear_clients();
     }
 
     /// 兜底模块宿主复用同一 HttpBridge（SSRF 防护与 Cookie 存储共享）。
