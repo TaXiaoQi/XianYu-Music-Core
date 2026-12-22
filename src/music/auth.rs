@@ -1,12 +1,14 @@
 use crate::error::CoreError;
 // music/auth.rs - 账号认证与签名请求
 //
-// 从桌面端（authService.ts + httpClient.ts + md5.ts 迁移）移植：
-// MD5 签名算法、带签名头的 POST 请求、token 的安全存储。
+// 从桌面端（authService.ts + httpClient.ts 迁移）移植：
+// HMAC-SHA256 签名算法、带签名头的 POST 请求、token 的安全存储。
 // 移动端 token 经 Flutter 侧 AES 加密后以 `xy1:<iv>:<密文>` 形式存于
 // auth 目录（密钥在系统安全存储），文件泄露不暴露明文。
 //
 // 签名密钥不暴露在前端中，全部在 Rust 侧完成且默认密钥不落盘。
+// 官方构建的默认密钥由 CI 编译期注入 `XY_OFFICIAL_API_SECRET`；
+// 社区自编译构建默认密钥为空，由用户在设置页填写自部署服务器的密钥。
 
 use serde::Serialize;
 use serde_json::Value;
@@ -15,30 +17,56 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-/// 默认 API 签名密钥。自建后端可在客户端账号设置页覆盖。
-/// 2026-10-28 轮换（渗透报告 V-01：旧密钥随源码泄露），服务端过渡期双钥兼容。
-pub const DEFAULT_API_SECRET: &str = "a27202b5acbd9b277a15ccbfb9d7b9232599842b7d08d66d";
+/// 默认 API 签名密钥。官方构建由 CI 编译期注入 `XY_OFFICIAL_API_SECRET`；
+/// 源码/社区构建为空，需用户在设置页填写自部署服务器的密钥。
+/// 注意：旧版内置密钥已随源码公开，必须视为已泄露并在服务端轮换。
+pub const DEFAULT_API_SECRET: &str = match option_env!("XY_OFFICIAL_API_SECRET") {
+    Some(secret) => secret,
+    None => "",
+};
 
-/// 历史版本内置过的默认密钥。旧版「保存/恢复默认后端连接」会把当时的默认值
-/// 写入 api_secret.txt（set_auth_api_secret('') 落盘的是旧默认），升级换代后
-/// 该残留会一直压住新内置默认值，签名 403 且只能卸载重装恢复。读取时命中
-/// 即视为过期残留：忽略并删除。每次轮换默认密钥时，把上一代默认值追加进来。
-pub const LEGACY_DEFAULT_API_SECRETS: [&str; 2] = [
-    "bf027fedb4d1b4f969c10495f12f17042bf0de02de128200",
-    "acca7562ecaf830fcce45814f110eacea83ecf9cf52320c3",
+/// 历史版本内置过的默认密钥的 SHA-256 摘要（不再在源码中保留明文）。
+/// 旧版「保存/恢复默认后端连接」会把当时的默认值写入 api_secret.txt，
+/// 读取时命中即视为过期残留：忽略并删除。每次轮换默认密钥时，把上一代
+/// 默认值的 SHA-256 追加进来。
+const LEGACY_DEFAULT_SECRET_HASHES: [&str; 3] = [
+    // 2.0.1 及更早
+    "2db12c24bec67671dc7db28762ffdb9aaf6a3b542076e70cd18482b28b082413",
+    // 2026-10-28 轮换前
+    "3f52c83786e41b49325eac365c00ea34251a1b7f7a6f797599c4c0d05aedb691",
+    // 2026-10-28 轮换后（本次源码可见泄露后作废）
+    "211f374bf09dc7e79efcbfa9f38fdc8e563ad8d144f2601017ae7ee9bc617a6c",
 ];
+
+fn secret_sha256_hex(secret: &str) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(secret.as_bytes()))
+}
 
 /// api_secret.txt 的残留值是否应被忽略（空白、当前默认或历史默认）。
 pub fn is_stale_saved_secret(saved: &str) -> bool {
     let saved = saved.trim();
-    saved.is_empty() || saved == DEFAULT_API_SECRET || LEGACY_DEFAULT_API_SECRETS.contains(&saved)
+    if saved.is_empty() {
+        return true;
+    }
+    if !DEFAULT_API_SECRET.is_empty() && saved == DEFAULT_API_SECRET {
+        return true;
+    }
+    let hash = secret_sha256_hex(saved);
+    LEGACY_DEFAULT_SECRET_HASHES.iter().any(|h| *h == hash)
 }
 
 /// 官方后端地址
 const OFFICIAL_AUTH_BASE_URL: &str = "https://api.xianyumusic.cn/api";
 
-/// 默认后端地址：仅支持 HTTPS，避免 Nginx 重定向丢失 POST 请求体
-pub const DEFAULT_AUTH_BASE_URL: &str = OFFICIAL_AUTH_BASE_URL;
+/// 默认后端地址：仅官方构建默认指向官方服务器；社区构建默认留空，
+/// 由用户填写自部署服务器地址，避免误连官方服务器。
+/// 仅支持 HTTPS，避免 Nginx 重定向丢失 POST 请求体
+pub const DEFAULT_AUTH_BASE_URL: &str = if crate::build_info::IS_OFFICIAL_BUILD {
+    OFFICIAL_AUTH_BASE_URL
+} else {
+    ""
+};
 
 /// token 文件名
 const TOKEN_FILE: &str = "auth-token.txt";
@@ -284,7 +312,8 @@ pub struct AuthCredentials {
 /// 向账号 API 发起带签名的 POST 请求。
 ///
 /// 自动构造 URL：`{base_url}/?action={action}`，
-/// 生成 MD5 签名头（X-Timestamp / X-Nonce / X-Sign），
+/// 生成 HMAC-SHA256 签名头（X-Timestamp / X-Nonce / X-Sign），
+/// 并附带客户端渠道头（X-XY-Channel / X-XY-Build-Id），
 /// 返回完整的响应 JSON（`{ code, msg, data }`）。
 ///
 /// - `data_dir`：调用方传入的应用数据目录
@@ -296,6 +325,12 @@ pub async fn authed_request(
     fetch_timeout_ms: Option<u64>,
 ) -> Result<Value, CoreError> {
     let base_url = read_base_url(data_dir);
+    let base_url = base_url.trim().trim_end_matches('/');
+    if base_url.is_empty() {
+        return Err(CoreError::invalid_argument(
+            "未配置账号服务器地址，请在设置中填写自部署服务器地址",
+        ));
+    }
     let url = format!("{}/?action={}", base_url, action);
     let api_secret = read_api_secret(data_dir);
 
@@ -305,7 +340,7 @@ pub async fn authed_request(
 /// 向任意 URL 发起带签名的 POST 请求（壁纸等非账号 API 端点）。
 ///
 /// 签名算法与 `authed_request` 完全一致：
-/// `sign = md5(timestamp + nonce + body + api_secret)`
+/// `sign = hex(HMAC-SHA256(api_secret, timestamp + nonce + body))`
 pub async fn signed_post_json(
     data_dir: &Path,
     url: String,
@@ -353,6 +388,14 @@ async fn fetch_and_solve_pow(
         .post(&challenge_url)
         .timeout(Duration::from_millis(timeout_ms.min(8000)))
         .header("Content-Type", "application/json")
+        .header(
+            crate::build_info::CHANNEL_HEADER,
+            crate::build_info::BUILD_CHANNEL,
+        )
+        .header(
+            crate::build_info::BUILD_ID_HEADER,
+            crate::build_info::build_id(),
+        )
         .body("{}")
         .send()
         .await
@@ -422,6 +465,11 @@ async fn do_signed_post(
     api_secret: &str,
 ) -> Result<Value, CoreError> {
     let timeout_ms = fetch_timeout_ms.unwrap_or(DEFAULT_FETCH_TIMEOUT_MS);
+    if api_secret.trim().is_empty() {
+        return Err(CoreError::invalid_argument(
+            "未配置 API 签名密钥，请在设置中填写服务器 API 密钥",
+        ));
+    }
     let client = http_client().as_ref().map_err(|e| e.clone())?;
 
     // V-05 加固：敏感动作先取 PoW 挑战并求解，注入 body["pow"] 后再签名。
@@ -449,6 +497,14 @@ async fn do_signed_post(
             .header("X-Timestamp", &headers.timestamp)
             .header("X-Nonce", &headers.nonce)
             .header("X-Sign", &headers.sign)
+            .header(
+                crate::build_info::CHANNEL_HEADER,
+                crate::build_info::BUILD_CHANNEL,
+            )
+            .header(
+                crate::build_info::BUILD_ID_HEADER,
+                crate::build_info::build_id(),
+            )
             .body(body_str.clone())
             .send()
             .await
@@ -584,7 +640,15 @@ pub fn set_auth_base_url(data_dir: &Path, base_url: String) -> Result<(), CoreEr
     let url = if trimmed.is_empty() {
         DEFAULT_AUTH_BASE_URL.to_string()
     } else {
-        trimmed.to_string()
+        let parsed = reqwest::Url::parse(trimmed)
+            .map_err(|e| CoreError::invalid_argument(format!("无效的后端地址: {e}")))?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return Err(CoreError::invalid_argument("后端地址仅支持 http/https"));
+        }
+        if parsed.host_str().unwrap_or("").is_empty() {
+            return Err(CoreError::invalid_argument("后端地址缺少主机名"));
+        }
+        trimmed.trim_end_matches('/').to_string()
     };
 
     let path = base_url_file_path(data_dir)?;
@@ -629,15 +693,11 @@ mod api_secret_tests {
     }
 
     #[test]
-    fn legacy_default_secret_is_stale() {
-        // 2.0.1 及更早的内置默认密钥：升级用户盘上最常见的残留值
-        assert!(is_stale_saved_secret(
-            "bf027fedb4d1b4f969c10495f12f17042bf0de02de128200"
-        ));
-        // 2026-10-28 轮换前的默认密钥
-        assert!(is_stale_saved_secret(
-            "acca7562ecaf830fcce45814f110eacea83ecf9cf52320c3"
-        ));
+    fn legacy_default_hashes_are_sha256_hex() {
+        for hash in LEGACY_DEFAULT_SECRET_HASHES {
+            assert_eq!(hash.len(), 64);
+            assert!(hash.chars().all(|c| c.is_ascii_hexdigit()));
+        }
     }
 
     #[test]

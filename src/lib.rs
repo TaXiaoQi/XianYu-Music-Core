@@ -11,6 +11,7 @@
 #![cfg_attr(test, allow(non_snake_case))]
 
 pub mod audio_convert; // 音频格式转换（WAV/FLAC/MP3 等纯 Rust 编解码）
+pub mod build_info; // 构建渠道 / 构建标识（官方构建与社区自编译隔离）
 pub mod cloud; // 云盘 provider（百度/阿里/夸克/123 等）
 pub mod custom_fonts; // 自定义字体加载
 pub mod database; // SQLite 迁移 / schema / 数据重置
