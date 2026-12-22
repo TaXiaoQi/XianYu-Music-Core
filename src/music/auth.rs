@@ -464,13 +464,58 @@ async fn do_signed_post(
     fetch_timeout_ms: Option<u64>,
     api_secret: &str,
 ) -> Result<Value, CoreError> {
+    let client = http_client().as_ref().map_err(|e| e.clone())?;
+    do_signed_post_with_client(
+        data_dir,
+        client,
+        url,
+        action,
+        body,
+        fetch_timeout_ms,
+        api_secret,
+    )
+    .await
+}
+
+/// 使用调用方注入的 HTTP 客户端执行签名 POST（供桌面端系统代理等自定义传输层复用）。
+///
+/// 签名头、PoW、时间偏移校准与 403 重试语义与 [`authed_request`] 完全一致。
+pub async fn signed_post_with_client(
+    data_dir: &Path,
+    client: &reqwest::Client,
+    url: &str,
+    action: &str,
+    body: Value,
+    fetch_timeout_ms: Option<u64>,
+    api_secret: &str,
+) -> Result<Value, CoreError> {
+    do_signed_post_with_client(
+        data_dir,
+        client,
+        url,
+        action,
+        body,
+        fetch_timeout_ms,
+        api_secret,
+    )
+    .await
+}
+
+async fn do_signed_post_with_client(
+    data_dir: &Path,
+    client: &reqwest::Client,
+    url: &str,
+    action: &str,
+    body: Value,
+    fetch_timeout_ms: Option<u64>,
+    api_secret: &str,
+) -> Result<Value, CoreError> {
     let timeout_ms = fetch_timeout_ms.unwrap_or(DEFAULT_FETCH_TIMEOUT_MS);
     if api_secret.trim().is_empty() {
         return Err(CoreError::invalid_argument(
             "未配置 API 签名密钥，请在设置中填写服务器 API 密钥",
         ));
     }
-    let client = http_client().as_ref().map_err(|e| e.clone())?;
 
     // V-05 加固：敏感动作先取 PoW 挑战并求解，注入 body["pow"] 后再签名。
     // 挑战获取失败时静默跳过（旧服务端兼容），强制与否由服务端配置决定。
