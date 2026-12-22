@@ -13,20 +13,20 @@ use lofty::file::TaggedFileExt;
 use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::tag::{ItemKey, Tag};
 use rusqlite::{params, OptionalExtension};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct MovedMusicFilePath {
-    old_path: String,
-    new_path: String,
+    pub old_path: String,
+    pub new_path: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct BatchMoveMusicFilesResult {
-    moved_paths: Vec<MovedMusicFilePath>,
+    pub moved_paths: Vec<MovedMusicFilePath>,
 }
 
 fn normalized_optional_text(value: Option<String>) -> Option<String> {

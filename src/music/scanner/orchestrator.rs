@@ -1,4 +1,4 @@
-use super::super::types::{FolderNode, Song};
+use super::super::types::{FolderNode, GeneratedFolder, Song};
 use super::super::utils::{descendant_prefixes, is_supported_library_extension, normalize_path};
 use super::diff::{collect_scan_diff, load_db_snapshot_for_folder};
 use super::parser::parse_audio_files_internal;
@@ -167,6 +167,34 @@ pub fn parse_audio_files(
     let options = ScanOptions::from_minimum_duration_seconds(minimum_duration_seconds)
         .with_minimum_file_size_bytes(minimum_file_size_bytes);
     Ok(parse_audio_files_internal(paths, options))
+}
+
+/// 按父目录把扫描结果聚合成“文件夹播放列表”，桌面端 scan_folder_as_playlists 复用。
+pub fn group_songs_as_generated_folders(songs: Vec<Song>) -> Vec<GeneratedFolder> {
+    let mut piles: HashMap<PathBuf, Vec<Song>> = HashMap::new();
+    for track in songs {
+        if let Some(parent) = Path::new(&track.path).parent() {
+            piles.entry(parent.to_path_buf()).or_default().push(track);
+        }
+    }
+
+    let mut playlists: Vec<GeneratedFolder> = piles
+        .into_iter()
+        .filter(|(_, pile)| !pile.is_empty())
+        .map(|(dir, pile)| {
+            let label = dir
+                .file_name()
+                .map(|piece| piece.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "未知文件夹".to_string());
+            GeneratedFolder {
+                name: label,
+                path: dir.to_string_lossy().into_owned(),
+                songs: pile,
+            }
+        })
+        .collect();
+    playlists.sort_by(|left, right| left.name.cmp(&right.name));
+    playlists
 }
 
 /// 递归扫描文件夹内全部受支持音频并解析元数据（不写库）。对齐桌面端 `parse_music_folder`。

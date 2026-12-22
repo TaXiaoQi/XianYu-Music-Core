@@ -16,10 +16,13 @@ mod progress;
 #[path = "scanner/repository.rs"]
 mod repository;
 
+pub use orchestrator::AvatarSaver;
 pub use orchestrator::{
-    parse_audio_files, parse_music_folder, scan_folder_recursive, scan_single_directory_internal,
+    group_songs_as_generated_folders, parse_audio_files, parse_music_folder, scan_folder_recursive,
+    scan_single_directory_internal,
 };
 pub use parser::{parse_song_from_fd, parse_song_from_file, parse_song_from_file_with_name};
+pub use progress::ScanProgressSink;
 pub use repository::apply_scan_changes;
 
 /// 在音乐库中递归查找某个文件夹下的第一首歌曲路径（按路径字典序）。
