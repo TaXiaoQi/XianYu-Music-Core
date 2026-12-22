@@ -16,7 +16,7 @@
 
 use crate::error::CoreError;
 
-pub const K_LINK_PROTOCOL_VERSION: u8 = 2;
+pub const K_LINK_PROTOCOL_VERSION: u8 = 4;
 
 pub const FRAME_MAGIC: [u8; 4] = [0x58, 0x59, 0x57, 0x31];
 
@@ -207,6 +207,7 @@ pub fn encode_frames(
 #[derive(Debug, Clone, PartialEq)]
 pub struct DecodedMessage {
     pub msg_type: i64,
+    pub seq: u16,
     pub payload: serde_json::Value,
 }
 
@@ -293,8 +294,9 @@ impl FrameDecoder {
         let payload = std::str::from_utf8(&frame[FRAME_HEADER_BYTES..FRAME_HEADER_BYTES + len])
             .ok()?
             .to_string();
+        let seq = read_u16(frame, 6);
         if msg_type == K_MSG_CHUNK {
-            return self.reassemble_chunk(&payload);
+            return self.reassemble_chunk(&payload, seq);
         }
         let value: serde_json::Value = serde_json::from_str(&payload).ok()?;
         if !value.is_object() {
@@ -302,11 +304,12 @@ impl FrameDecoder {
         }
         Some(DecodedMessage {
             msg_type: msg_type as i64,
+            seq,
             payload: value,
         })
     }
 
-    fn reassemble_chunk(&mut self, payload: &str) -> Option<DecodedMessage> {
+    fn reassemble_chunk(&mut self, payload: &str, seq: u16) -> Option<DecodedMessage> {
         let map: serde_json::Value = serde_json::from_str(payload).ok()?;
         let obj = map.as_object()?;
         let cid = obj.get("cid")?.as_i64()? as u32;
@@ -354,6 +357,7 @@ impl FrameDecoder {
             }
             return Some(DecodedMessage {
                 msg_type: inner,
+                seq,
                 payload: value,
             });
         }

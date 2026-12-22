@@ -15,7 +15,7 @@ fn crc16_standard_vector() {
 fn encode_frame_layout() {
     let f = encode_frame(MSG_TYPE_STATE, 0x0102, "{}").unwrap();
     assert_eq!(&f[0..4], &FRAME_MAGIC);
-    assert_eq!(f[4], 2);
+    assert_eq!(f[4], 4);
     assert_eq!(f[5], MSG_TYPE_STATE);
     assert_eq!(&f[6..8], &[0x01, 0x02]);
     assert_eq!(&f[8..12], &[0, 0, 0, 2]);

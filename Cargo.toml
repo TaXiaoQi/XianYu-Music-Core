@@ -62,6 +62,7 @@ full = [
     "dep:lofty",
     "dep:flate2",
     "dep:aes",
+    "dep:ring",
     "dep:cbc",
     "dep:sha2",
     "dep:tempfile",
@@ -131,6 +132,7 @@ id3 = { version = "1.14", optional = true }
 lofty = { version = "0.21", optional = true }
 flate2 = { version = "1", optional = true }
 aes = { version = "0.8", optional = true }
+ring = { version = "0.17", optional = true }
 cbc = { version = "0.1", optional = true }
 sha2 = { version = "0.10", optional = true }
 tempfile = { version = "3", optional = true }

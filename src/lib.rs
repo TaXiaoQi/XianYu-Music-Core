@@ -15,6 +15,8 @@ pub mod audio_convert; // 音频格式转换（WAV/FLAC/MP3 等纯 Rust 编解�
 pub mod build_info; // 构建渠道 / 构建标识（官方构建与社区自编译隔离）
 pub mod cloud; // 云盘 provider（百度/阿里/夸克/123 等）
 #[cfg(feature = "full")]
+pub mod control_channel; // 桌面远控通道协议/加密共享原语
+#[cfg(feature = "full")]
 pub mod custom_fonts; // 自定义字体加载
 #[cfg(feature = "full")]
 pub mod database; // SQLite 迁移 / schema / 数据重置

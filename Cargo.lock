@@ -3365,6 +3365,7 @@ dependencies = [
  "rayon",
  "regex",
  "reqwest",
+ "ring",
  "rubato",
  "rusqlite",
  "rustfft",

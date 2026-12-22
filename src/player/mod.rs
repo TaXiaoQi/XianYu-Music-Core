@@ -1,3 +1,4 @@
+pub mod audio_head_cache;
 pub mod buffered_source;
 pub mod cenc;
 pub mod channel_downmix;
