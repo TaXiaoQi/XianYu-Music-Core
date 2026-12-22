@@ -5,6 +5,7 @@ use super::scanner::{apply_scan_changes, parse_song_from_file};
 use super::tags::{extract_detail_metadata, read_tagged_file_from_path};
 use super::types::{
     SaveArtistAvatarResponse, SaveSongInfoResponse, SongDetail, SongInfoEditPayload,
+    WriteTagsProgressPayload,
 };
 use super::utils::normalize_path;
 use crate::remote::cache::is_remote_uri;
@@ -511,6 +512,201 @@ struct SongTagWriteInfo {
 }
 
 /// 保存歌手头像。`write_to_tags` 为 true 时同步把头像写入该歌手所有歌曲的标签。
+/// 把已缓存的歌手头像写入该歌手全部可写歌曲的标签（供桌面端后台任务分步上报进度）。
+pub fn write_artist_avatar_tags(
+    conn: &rusqlite::Connection,
+    artist_id: i64,
+    avatar_path: &str,
+    task_id: &str,
+    mut on_progress: impl FnMut(WriteTagsProgressPayload),
+) -> Result<(), CoreError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT s.path, s.source_type, s.remote_source_id, s.cue_source_path, \
+             (SELECT COUNT(*) FROM song_artists sa2 WHERE sa2.song_id = s.id) AS artist_count \
+             FROM songs s \
+             INNER JOIN song_artists sa ON s.id = sa.song_id \
+             WHERE sa.artist_id = ?1",
+        )
+        .map_err(|e| e.to_string())?;
+
+    let rows = stmt
+        .query_map(params![artist_id], |row| {
+            Ok(SongTagWriteInfo {
+                path: row.get(0)?,
+                source_type: row.get(1)?,
+                remote_source_id: row.get(2)?,
+                cue_source_path: row.get(3)?,
+                artist_count: row.get(4)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    let items: Vec<SongTagWriteInfo> = rows.flatten().collect();
+    let total = items.len();
+
+    let mut success_count = 0;
+    let mut failure_count = 0;
+    let mut skipped_count = 0;
+    let mut skipped_multi_artist = 0;
+    let mut skipped_remote = 0;
+    let mut skipped_cue = 0;
+    let mut skipped_readonly = 0;
+    let mut skipped_missing = 0;
+
+    on_progress(WriteTagsProgressPayload {
+        task_id: task_id.to_string(),
+        artist_id,
+        current: 0,
+        total,
+        success_count: 0,
+        failure_count: 0,
+        skipped_count: 0,
+        skipped_multi_artist: 0,
+        skipped_remote: 0,
+        skipped_cue: 0,
+        skipped_readonly: 0,
+        skipped_missing: 0,
+        done: false,
+        error: None,
+    });
+
+    if total > 0 {
+        let image_bytes = match fs::read(avatar_path) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                let error_msg = format!("Failed to read avatar cache: {}", e);
+                on_progress(WriteTagsProgressPayload {
+                    task_id: task_id.to_string(),
+                    artist_id,
+                    current: 0,
+                    total,
+                    success_count: 0,
+                    failure_count: total,
+                    skipped_count: 0,
+                    skipped_multi_artist: 0,
+                    skipped_remote: 0,
+                    skipped_cue: 0,
+                    skipped_readonly: 0,
+                    skipped_missing: 0,
+                    done: true,
+                    error: Some(error_msg),
+                });
+                return Ok(());
+            }
+        };
+        let ext = Path::new(avatar_path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let mime = match ext.as_str() {
+            "jpg" | "jpeg" => MimeType::Jpeg,
+            "png" => MimeType::Png,
+            "webp" => MimeType::Unknown("image/webp".to_string()),
+            _ => MimeType::Unknown("application/octet-stream".to_string()),
+        };
+
+        for (idx, item) in items.iter().enumerate() {
+            let path_obj = Path::new(&item.path);
+            let is_remote = {
+                let is_remote_source = match &item.source_type {
+                    Some(s) => !s.is_empty() && s != "local",
+                    None => false,
+                };
+                let is_remote_id = match &item.remote_source_id {
+                    Some(s) => !s.is_empty(),
+                    None => false,
+                };
+                is_remote_source || is_remote_id || is_remote_uri(&item.path)
+            };
+            let is_cue = match &item.cue_source_path {
+                Some(s) => !s.is_empty(),
+                None => false,
+            };
+
+            if is_remote {
+                skipped_remote += 1;
+                skipped_count += 1;
+            } else if is_cue {
+                skipped_cue += 1;
+                skipped_count += 1;
+            } else if item.artist_count > 1 {
+                skipped_multi_artist += 1;
+                skipped_count += 1;
+            } else if !path_obj.is_file() {
+                skipped_missing += 1;
+                skipped_count += 1;
+            } else {
+                let is_readonly = match fs::metadata(path_obj) {
+                    Ok(meta) => meta.permissions().readonly(),
+                    Err(_) => false,
+                };
+                if is_readonly {
+                    skipped_readonly += 1;
+                    skipped_count += 1;
+                } else {
+                    match super::tags::edit_tags(path_obj, |tagged_file| {
+                        let tag_type = tagged_file.primary_tag_type();
+                        if tagged_file.tag_mut(tag_type).is_none() {
+                            tagged_file.insert_tag(Tag::new(tag_type));
+                        }
+                        if let Some(tag) = tagged_file.tag_mut(tag_type) {
+                            let picture = Picture::new_unchecked(
+                                PictureType::Artist,
+                                Some(mime.clone()),
+                                None,
+                                image_bytes.clone(),
+                            );
+                            tag.remove_picture_type(PictureType::Artist);
+                            tag.push_picture(picture);
+                        }
+                        Ok(())
+                    }) {
+                        Ok(()) => success_count += 1,
+                        Err(_) => failure_count += 1,
+                    }
+                }
+            }
+
+            on_progress(WriteTagsProgressPayload {
+                task_id: task_id.to_string(),
+                artist_id,
+                current: idx + 1,
+                total,
+                success_count,
+                failure_count,
+                skipped_count,
+                skipped_multi_artist,
+                skipped_remote,
+                skipped_cue,
+                skipped_readonly,
+                skipped_missing,
+                done: false,
+                error: None,
+            });
+        }
+    }
+
+    on_progress(WriteTagsProgressPayload {
+        task_id: task_id.to_string(),
+        artist_id,
+        current: total,
+        total,
+        success_count,
+        failure_count,
+        skipped_count,
+        skipped_multi_artist,
+        skipped_remote,
+        skipped_cue,
+        skipped_readonly,
+        skipped_missing,
+        done: true,
+        error: None,
+    });
+    Ok(())
+}
+
+/// 保存歌手头像；`write_to_tags` 为 true 时同步写入该歌手所有可写歌曲的标签。
 pub fn save_artist_avatar(
     conn: &rusqlite::Connection,
     covers_root: &Path,
@@ -581,94 +777,7 @@ pub fn save_artist_avatar(
     .map_err(|e| format!("Failed to update database: {}", e))?;
 
     if write_to_tags {
-        let mut stmt = conn
-            .prepare(
-                "SELECT s.path, s.source_type, s.remote_source_id, s.cue_source_path, \
-             (SELECT COUNT(*) FROM song_artists sa2 WHERE sa2.song_id = s.id) AS artist_count \
-             FROM songs s \
-             INNER JOIN song_artists sa ON s.id = sa.song_id \
-             WHERE sa.artist_id = ?1",
-            )
-            .map_err(|e| e.to_string())?;
-
-        let rows = stmt
-            .query_map(params![artist_id], |row| {
-                Ok(SongTagWriteInfo {
-                    path: row.get(0)?,
-                    source_type: row.get(1)?,
-                    remote_source_id: row.get(2)?,
-                    cue_source_path: row.get(3)?,
-                    artist_count: row.get(4)?,
-                })
-            })
-            .map_err(|e| e.to_string())?;
-
-        let mut items = Vec::new();
-        for item in rows.flatten() {
-            items.push(item);
-        }
-
-        if !items.is_empty() {
-            let image_bytes = fs::read(&target_path_str)
-                .map_err(|e| format!("Failed to read avatar cache: {}", e))?;
-            let mime = match ext {
-                "jpg" | "jpeg" => MimeType::Jpeg,
-                "png" => MimeType::Png,
-                "webp" => MimeType::Unknown("image/webp".to_string()),
-                _ => MimeType::Unknown("application/octet-stream".to_string()),
-            };
-
-            for item in &items {
-                let path_obj = Path::new(&item.path);
-
-                let is_remote = {
-                    let is_remote_source = match &item.source_type {
-                        Some(s) => !s.is_empty() && s != "local",
-                        None => false,
-                    };
-                    let is_remote_id = match &item.remote_source_id {
-                        Some(s) => !s.is_empty(),
-                        None => false,
-                    };
-                    is_remote_source || is_remote_id || is_remote_uri(&item.path)
-                };
-
-                let is_cue = match &item.cue_source_path {
-                    Some(s) => !s.is_empty(),
-                    None => false,
-                };
-
-                if is_remote || is_cue || item.artist_count > 1 || !path_obj.is_file() {
-                    continue;
-                }
-
-                let is_readonly = match fs::metadata(path_obj) {
-                    Ok(meta) => meta.permissions().readonly(),
-                    Err(_) => false,
-                };
-                if is_readonly {
-                    continue;
-                }
-
-                let _ = super::tags::edit_tags(path_obj, |tagged_file| {
-                    let tag_type = tagged_file.primary_tag_type();
-                    if tagged_file.tag_mut(tag_type).is_none() {
-                        tagged_file.insert_tag(Tag::new(tag_type));
-                    }
-                    if let Some(tag) = tagged_file.tag_mut(tag_type) {
-                        let picture = Picture::new_unchecked(
-                            PictureType::Artist,
-                            Some(mime.clone()),
-                            None,
-                            image_bytes.clone(),
-                        );
-                        tag.remove_picture_type(PictureType::Artist);
-                        tag.push_picture(picture);
-                    }
-                    Ok(())
-                });
-            }
-        }
+        write_artist_avatar_tags(conn, artist_id, &target_path_str, "", |_| {})?;
     }
 
     let result = SaveArtistAvatarResponse {

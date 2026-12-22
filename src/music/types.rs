@@ -158,7 +158,7 @@ pub struct ArtistCatalogItem {
     pub avatar_path: Option<String>,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveArtistAvatarResponse {
     pub artist_id: i64,
@@ -166,7 +166,7 @@ pub struct SaveArtistAvatarResponse {
     pub task_id: Option<String>,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct WriteTagsProgressPayload {
     pub task_id: String,
