@@ -26,6 +26,7 @@ flate2 = "1"
 rquickjs = { version = "0.12", features = ["futures", "parallel", "bindgen"] }
 getrandom = "0.3"
 url = "2"
+xy-net-guard = { path = "../xy-net-guard" }
 
 [dev-dependencies]
 # 与宿主一致的 tokio 测试运行时（mod.rs 内置测试使用）

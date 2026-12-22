@@ -3,4 +3,4 @@
 //!
 //! 保持 `xianyu_core::security::ssrf::*` 路径完全兼容，各端调用代码零改动。
 
-pub use xy_plugin_host::ssrf::*;
+pub use xy_net_guard::ssrf::*;

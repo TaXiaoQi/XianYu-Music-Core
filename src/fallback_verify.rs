@@ -144,7 +144,7 @@ fn verify_with_public_keys(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "full"))]
 mod tests {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};

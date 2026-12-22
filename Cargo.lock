@@ -3363,7 +3363,6 @@ dependencies = [
  "rayon",
  "regex",
  "reqwest",
- "rquickjs",
  "rubato",
  "rusqlite",
  "rustfft",
@@ -3386,7 +3385,18 @@ dependencies = [
  "walkdir",
  "wavicle",
  "windows-sys 0.59.0",
+ "xy-net-guard",
  "xy-plugin-host",
+]
+
+[[package]]
+name = "xy-net-guard"
+version = "0.1.0"
+dependencies = [
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -3404,6 +3414,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "url",
+ "xy-net-guard",
 ]
 
 [[package]]

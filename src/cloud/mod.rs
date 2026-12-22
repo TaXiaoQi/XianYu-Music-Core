@@ -7,23 +7,37 @@
 // 日志脱敏约定：本模块不引 tracing、不输出任何日志，cred / token / cookie
 // 不会出现在任何输出里。
 
+#[cfg(feature = "full")]
 pub mod aliyun;
+#[cfg(feature = "full")]
 pub mod auth_crypto;
+#[cfg(feature = "full")]
 pub mod baidu;
+#[cfg(feature = "full")]
 pub mod cloud_filename;
+#[cfg(feature = "full")]
 pub mod cloud_meta;
+#[cfg(feature = "full")]
 pub mod creds_ledger; // 网盘凭据账本单点（Desktop cloudCredentialsStore / Mobile cloud_credentials_store 收敛）
+#[cfg(feature = "full")]
 pub mod ecloud189;
 pub mod http;
 pub mod lanzou;
+#[cfg(feature = "full")]
 pub mod mobile139;
+#[cfg(feature = "full")]
 pub mod pan123;
 pub mod parser;
+#[cfg(feature = "full")]
 pub mod pikpak;
+#[cfg(feature = "full")]
 pub mod quark_uc;
+#[cfg(feature = "full")]
 pub mod scoped_query; // 网盘缓存/范围搜索本地关键词过滤单点（对齐两端 filterCachedAudio）
+#[cfg(feature = "full")]
 pub mod thunder;
 pub mod types;
+#[cfg(feature = "full")]
 pub mod weiyun;
 
 use serde_json::Value;
@@ -31,6 +45,7 @@ use serde_json::Value;
 use types::CloudReq;
 
 /// 十盘业务中心分发：按 provider 路由，返回 {"result": ..., "rotated_cred": ...}。
+#[cfg(feature = "full")]
 pub async fn dispatch(req: types::CloudReq) -> Result<serde_json::Value, (i32, String)> {
     let outcome: Result<types::CloudOut, (i32, String)> = match req.provider.as_str() {
         "quark" | "uc" => quark_uc::dispatch(&req).await,

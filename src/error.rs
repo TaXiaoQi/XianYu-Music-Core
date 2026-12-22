@@ -279,8 +279,8 @@ impl From<io::Error> for CommandError {
     }
 }
 
-impl From<xy_plugin_host::error::HostError> for CommandError {
-    fn from(err: xy_plugin_host::error::HostError) -> Self {
+impl From<xy_net_guard::error::HostError> for CommandError {
+    fn from(err: xy_net_guard::error::HostError) -> Self {
         Self::internal(err.message)
     }
 }
@@ -291,6 +291,7 @@ impl From<serde_json::Error> for CommandError {
     }
 }
 
+#[cfg(feature = "full")]
 impl From<rusqlite::Error> for CommandError {
     fn from(err: rusqlite::Error) -> Self {
         Self::internal(format!("数据库操作失败：{err}"))
@@ -381,7 +382,10 @@ mod tests {
             CommandError::from(json_err).code,
             ErrorCode::InvalidArgument
         );
-        let db_err = rusqlite::Error::InvalidColumnName("x".into());
-        assert_eq!(CommandError::from(db_err).code, ErrorCode::Internal);
+        #[cfg(feature = "full")]
+        {
+            let db_err = rusqlite::Error::InvalidColumnName("x".into());
+            assert_eq!(CommandError::from(db_err).code, ErrorCode::Internal);
+        }
     }
 }

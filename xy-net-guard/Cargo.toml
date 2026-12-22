@@ -1,0 +1,21 @@
+[package]
+name = "xy-net-guard"
+version = "0.1.0"
+description = "弦予音乐出站网络安全基础库（SSRF 校验 / DNS pinning / 统一 HostError）"
+authors = ["lyc"]
+license = "LicenseRef-XSAL-1.2"
+edition = "2021"
+repository = "https://github.com/TaXiaoQi/XianYu-Music-Core"
+
+[lib]
+name = "xy_net_guard"
+crate-type = ["rlib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12.26", default-features = false, features = ["rustls-tls", "gzip", "brotli", "deflate", "stream"] }
+tokio = { version = "1.48.0", features = ["net", "time", "sync", "rt-multi-thread"] }
