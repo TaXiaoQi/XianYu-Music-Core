@@ -244,14 +244,17 @@ async fn cache_and_parse_remote_song(
     cache_root: &Path,
     source: &RemoteSourceCredentials,
     file: &RemoteFileEntry,
+    cache_limit_bytes: u64,
 ) -> (Song, Option<String>) {
     let remote_uri = file.remote_uri(&source.id);
-    let cache_path = cache::cache_remote_file(
+    let cache_path = cache::cache_remote_file_with_progress(
         cache_root,
         source,
         &file.remote_path,
         &remote_uri,
         file.etag.as_deref(),
+        cache_limit_bytes,
+        |_, _| {},
     )
     .await;
 
@@ -519,12 +522,36 @@ pub async fn sync_source(
     db_conn: Arc<Mutex<rusqlite::Connection>>,
     source: RemoteSourceCredentials,
 ) -> Result<RemoteSyncResult, CoreError> {
+    sync_source_with_options(
+        cache_root,
+        db_path,
+        db_conn,
+        source,
+        None,
+        cache::MAX_REMOTE_CACHE_BYTES,
+        |_, _, _, _| {},
+    )
+    .await
+}
+
+/// 与 [`sync_source`] 相同，但允许宿主指定封面缓存目录、缓存上限并接收同步进度。
+pub async fn sync_source_with_options(
+    cache_root: &Path,
+    db_path: &str,
+    db_conn: Arc<Mutex<rusqlite::Connection>>,
+    source: RemoteSourceCredentials,
+    covers_dir: Option<&Path>,
+    cache_limit_bytes: u64,
+    mut on_progress: impl FnMut(&str, usize, usize, &str),
+) -> Result<RemoteSyncResult, CoreError> {
+    on_progress("scanning", 0, 0, "正在读取远程目录");
     let files = match webdav::collect_audio_files(&source).await {
         Ok(files) => files,
         Err(error) => {
             if let Ok(conn) = db_conn.lock() {
                 let _ = update_sync_status(&conn, &source.id, Some(&error));
             }
+            on_progress("error", 0, 0, error.as_ref());
             return Err(error);
         }
     };
@@ -534,19 +561,30 @@ pub async fn sync_source(
             Ok(snapshots) => snapshots,
             Err(error) => {
                 let _ = update_sync_status(&conn, &source.id, Some(&error));
+                drop(conn);
+                on_progress("error", 0, 0, error.as_ref());
                 return Err(error);
             }
         }
     };
 
+    let total_count = files.len();
     let mut songs = Vec::with_capacity(files.len());
     let mut cache_updates = Vec::new();
     // 目录封面（声影 g13 同款）：同目录歌曲共享一张封面，按目录缓存探测
     // 结果——每目录至多一轮候选 GET（命中即停/全 404 放弃），不重复探测。
-    let covers_dir = crate::music::scanner::derive_cover_cache_dir(db_path)
-        .unwrap_or_else(|| cache_root.join("cover_cache"));
+    let covers_dir = covers_dir.map(Path::to_path_buf).unwrap_or_else(|| {
+        crate::music::scanner::derive_cover_cache_dir(db_path)
+            .unwrap_or_else(|| cache_root.join("cover_cache"))
+    });
     let mut dir_covers: HashMap<String, Option<String>> = HashMap::new();
-    for file in files.iter() {
+    for (position, file) in files.iter().enumerate() {
+        on_progress(
+            "parsing",
+            position + 1,
+            total_count,
+            &format!("正在解析 {}", file.name),
+        );
         let remote_uri = file.remote_uri(&source.id);
         if let Some(snapshot) = snapshots.get(&remote_uri) {
             if !remote_file_needs_refresh(Some(snapshot), file) {
@@ -556,7 +594,8 @@ pub async fn sync_source(
                 }
             }
         }
-        let (mut song, cache_path) = cache_and_parse_remote_song(cache_root, &source, file).await;
+        let (mut song, cache_path) =
+            cache_and_parse_remote_song(cache_root, &source, file, cache_limit_bytes).await;
         if let Some(cache_path) = cache_path {
             cache_updates.push((remote_uri, cache_path));
         }
@@ -580,6 +619,7 @@ pub async fn sync_source(
         songs.push(song);
     }
 
+    on_progress("writing", total_count, total_count, "正在写入数据库");
     let write_result = (|| -> Result<(), CoreError> {
         let mut conn = db_conn.lock().map_err(|error| error.to_string())?;
         let next_paths = songs
@@ -605,9 +645,11 @@ pub async fn sync_source(
         if let Ok(conn) = db_conn.lock() {
             let _ = update_sync_status(&conn, &source.id, Some(&error));
         }
+        on_progress("error", total_count, total_count, error.as_ref());
         return Err(error);
     }
 
+    on_progress("complete", total_count, total_count, "同步完成");
     Ok(RemoteSyncResult {
         source_id: source.id,
         indexed_files: files.len(),

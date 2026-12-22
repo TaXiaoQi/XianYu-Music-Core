@@ -53,7 +53,7 @@ fn cache_file_name(remote_uri: &str, etag: Option<&str>) -> String {
     format!("{hash}.{ext}")
 }
 
-fn cleanup_cache(root: &Path) {
+fn cleanup_cache_with_limit(root: &Path, limit_bytes: u64) {
     let Ok(entries) = fs::read_dir(root) else {
         return;
     };
@@ -70,13 +70,13 @@ fn cleanup_cache(root: &Path) {
         })
         .collect::<Vec<_>>();
     let mut total = files.iter().map(|(_, size, _)| *size).sum::<u64>();
-    if total <= MAX_REMOTE_CACHE_BYTES {
+    if total <= limit_bytes {
         return;
     }
 
     files.sort_by_key(|(_, _, modified)| *modified);
     for (path, size, _) in files {
-        if total <= MAX_REMOTE_CACHE_BYTES {
+        if total <= limit_bytes {
             break;
         }
         if fs::remove_file(path).is_ok() {
@@ -171,6 +171,28 @@ pub async fn cache_remote_file(
     remote_uri: &str,
     etag: Option<&str>,
 ) -> Result<String, CoreError> {
+    cache_remote_file_with_progress(
+        cache_root,
+        source,
+        remote_path,
+        remote_uri,
+        etag,
+        MAX_REMOTE_CACHE_BYTES,
+        |_, _| {},
+    )
+    .await
+}
+
+/// 与 [`cache_remote_file`] 相同，但允许调用方指定缓存上限并接收下载进度回调。
+pub async fn cache_remote_file_with_progress(
+    cache_root: &Path,
+    source: &RemoteSourceCredentials,
+    remote_path: &str,
+    remote_uri: &str,
+    etag: Option<&str>,
+    limit_bytes: u64,
+    mut on_progress: impl FnMut(u64, Option<u64>) + Send,
+) -> Result<String, CoreError> {
     let cache_path = cache_root.join(cache_file_name(remote_uri, etag));
 
     if cache_path.is_file() {
@@ -181,7 +203,10 @@ pub async fn cache_remote_file(
     let mut last_error = None;
     for attempt in 1..=REMOTE_DOWNLOAD_ATTEMPTS {
         let result =
-            webdav::download_file_to_path(source, remote_path, &temp_path, |_, _| {}).await;
+            webdav::download_file_to_path(source, remote_path, &temp_path, |downloaded, total| {
+                on_progress(downloaded, total)
+            })
+            .await;
 
         if result.is_ok() {
             last_error = None;
@@ -204,7 +229,7 @@ pub async fn cache_remote_file(
     }
 
     fs::rename(&temp_path, &cache_path).map_err(|error| error.to_string())?;
-    cleanup_cache(cache_root);
+    cleanup_cache_with_limit(cache_root, limit_bytes);
 
     Ok(cache_path.to_string_lossy().into_owned())
 }
