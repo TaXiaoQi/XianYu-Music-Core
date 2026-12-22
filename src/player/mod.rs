@@ -10,6 +10,7 @@ pub mod mv_sync;
 pub mod output;
 pub mod qmc2;
 pub mod queue_producer;
+pub mod remote_reader;
 pub mod session;
 pub mod silence_skip;
 pub mod sound_effect;
