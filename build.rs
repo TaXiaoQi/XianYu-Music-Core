@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// 本地官方构建注入（不入任何客户端仓库）：
 /// 官方开发者把 `XY_BUILD_CHANNEL` / `XY_OFFICIAL_API_SECRET` / `XY_BUILD_COMMIT`
