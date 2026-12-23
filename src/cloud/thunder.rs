@@ -1,3 +1,5 @@
+use super::md5_hex;
+
 // 迅雷云盘代理（网页版 pan.xunlei.com 通道）。
 //
 // 2026-10-16 迁移：X App 通道（thunderx 参数 + BuildCustomUserAgent 定制串）
@@ -59,10 +61,6 @@ const EXPIRED: &str = "登录已过期，请重新绑定";
 
 /// 对齐 Dart md5Hex（http_login_support.dart）：utf8 → md5 → 小写 hex。
 /// captcha_sign 链式摘要用。
-fn md5_hex(input: &str) -> String {
-    format!("{:x}", md5::compute(input.as_bytes()))
-}
-
 /// Dart `(v ?? fallback).toString()` 语义：字符串原样、数值转十进制，其余取 fallback。
 fn js_str(v: Option<&Value>, fallback: &str) -> String {
     match v {

@@ -11,6 +11,8 @@
 //! 语义对齐 Mobile 全量版 `packages/xianyu_client_shared/lib/cloud_providers/*.dart`；
 //! 日志脱敏沿用 cloud 模块约定：不输出 cred / cookie / token。
 
+use super::md5_hex;
+
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
@@ -67,10 +69,6 @@ fn now_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
-}
-
-fn md5_hex(input: &str) -> String {
-    format!("{:x}", md5::compute(input.as_bytes()))
 }
 
 fn sha1_hex(input: &str) -> String {

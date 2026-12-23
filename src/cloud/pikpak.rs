@@ -1,3 +1,6 @@
+#[cfg(test)]
+use super::md5_hex;
+
 // PikPak 代理（移植自移动端 providers/pikpak_provider.dart）。
 //
 // 关键行为对齐点：
@@ -30,13 +33,6 @@ const LIST_FILTERS: &str = r#"{"phase":{"in":["PHASE_TYPE_COMPLETE"]},"trashed":
 const SEARCH_FILTERS: &str = r#"{"trashed":{"match":"exact","value":"false"}}"#;
 
 const EXPIRED: &str = "登录已过期，请重新绑定";
-
-/// 对齐 Dart md5Hex（http_login_support.dart）：utf8 → md5 → 小写 hex。
-/// 登录密码传参用（登录留在客户端）。
-#[allow(dead_code, reason = "跨端兼容/保留接口：供宿主薄壳或后续功能使用")]
-fn md5_hex(input: &str) -> String {
-    format!("{:x}", md5::compute(input.as_bytes()))
-}
 
 /// 对齐 Dart uuidV4：随机 UUID v4（小写、带连字符；登录头 x-device-id 用）。
 #[allow(dead_code, reason = "跨端兼容/保留接口：供宿主薄壳或后续功能使用")]

@@ -1,3 +1,5 @@
+use super::md5_hex;
+
 use crate::error::CoreError;
 // 移动云盘（139）业务代理（hcy 新版签名协议）。
 //
@@ -93,10 +95,6 @@ fn cal_sign(body: &str, ts: &str, rand_str: &str) -> String {
     let b64 = B64.encode(enc.as_bytes());
     let res = format!("{}{}", md5_hex(&b64), md5_hex(&format!("{ts}:{rand_str}")));
     md5_hex(&res).to_uppercase()
-}
-
-fn md5_hex(input: &str) -> String {
-    format!("{:x}", md5::compute(input.as_bytes()))
 }
 
 // ── 鉴权（authorization 装配 / 过期判断 / 令牌刷新） ──────

@@ -1,3 +1,8 @@
+/// 统一 MD5 小写 hex（云盘账号 ID/签名等共用；输入按 UTF-8 字节）。
+pub(crate) fn md5_hex(input: &str) -> String {
+    format!("{:x}", md5::compute(input.as_bytes()))
+}
+
 // 网盘业务实现（十盘：夸克/UC/阿里/百度/天翼/微云/蓝奏/移动139/123盘/PikPak/迅雷）。
 //
 // Dart 经 flutter_rust_bridge 的 api::cloud_proxy 调用本模块：请求 JSON 携带

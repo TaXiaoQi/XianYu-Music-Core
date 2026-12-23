@@ -1,3 +1,6 @@
+#[cfg(test)]
+use super::md5_hex;
+
 // 123 云盘代理（对齐 OpenList/AList 2026-07 驱动：web API 已整体迁至
 // yun.123pan.com，全接口追加 CRC-32 路径签名）。
 //
@@ -30,10 +33,6 @@ const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (
 
 /// 对齐 Dart md5Hex（http_login_support.dart）：utf8 → md5 → 小写 hex。
 #[allow(dead_code, reason = "跨端兼容/保留接口：供宿主薄壳或后续功能使用")]
-fn md5_hex(input: &str) -> String {
-    format!("{:x}", md5::compute(input.as_bytes()))
-}
-
 /// 带登录态请求头（对齐 AList Request）。
 fn auth_headers(token: &str) -> Vec<(String, String)> {
     let mut h = vec![
