@@ -29,3 +29,6 @@ export 'share_link_parser.dart';
 export 'plugin_quality_rules.dart';
 export 'cloud_registry_core.dart';
 export 'app_update_version.dart';
+export 'db_path.dart';
+export 'media_url.dart';
+export 'scan_settings_provider.dart';

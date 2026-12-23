@@ -68,6 +68,28 @@ typedef LxRecommendSheetsByTagFn = Future<String> Function({
   required String digest,
   required int page,
 });
+typedef ResolveQsPlayFn = Future<String> Function({
+  required String trackId,
+  required String quality,
+});
+typedef SanitizeMediaUrlFn = String Function({required String url});
+typedef NormalizeMediaRequestHeadersFn = String? Function({
+  required String url,
+  required String headersJson,
+});
+typedef PluginCookieHeaderFn = Future<String> Function({
+  required String dataDir,
+  required String domain,
+});
+typedef GetLibraryFoldersFn = Future<String> Function({required String dbPath});
+typedef AddLibraryFolderFn = Future<void> Function({
+  required String dbPath,
+  required String path,
+});
+typedef RemoveLibraryFolderFn = Future<void> Function({
+  required String dbPath,
+  required String path,
+});
 typedef FetchPlaylistFn =
     Future<String> Function({required String source, required String rawId});
 typedef VerifyFallbackConfigFn =
@@ -83,6 +105,13 @@ RsaPkcs1B64Fn? _rsaPkcs1B64Hook;
 AesEcbPkcs7B64Fn? _aesEcbPkcs7B64Hook;
 ParseSpkiFn? _parseSpkiHook;
 FetchPlaylistFn? _fetchPlaylistHook;
+GetLibraryFoldersFn? _getLibraryFoldersHook;
+AddLibraryFolderFn? _addLibraryFolderHook;
+RemoveLibraryFolderFn? _removeLibraryFolderHook;
+ResolveQsPlayFn? _resolveQsPlayHook;
+SanitizeMediaUrlFn? _sanitizeMediaUrlHook;
+NormalizeMediaRequestHeadersFn? _normalizeMediaRequestHeadersHook;
+PluginCookieHeaderFn? _pluginCookieHeaderHook;
 LxSearchFn? _lxSearchHook;
 TxSearchAlbumsFn? _txSearchAlbumsHook;
 TxAlbumSongsFn? _txAlbumSongsHook;
@@ -234,6 +263,38 @@ Future<String> sharedLxRecommendSheetsByTag({required String source, required St
   return hook(source: source, tagId: tagId, digest: digest, page: page);
 }
 
+
+Future<String> sharedResolveQsPlay({required String trackId, required String quality}) {
+  final hook = _resolveQsPlayHook;
+  if (hook == null) throw StateError('Rust resolveQsPlay bridge is not bound');
+  return hook(trackId: trackId, quality: quality);
+}
+String? sharedSanitizeMediaUrl({required String url}) => _sanitizeMediaUrlHook?.call(url: url);
+String? sharedNormalizeMediaRequestHeaders({required String url, required String headersJson}) =>
+    _normalizeMediaRequestHeadersHook?.call(url: url, headersJson: headersJson);
+Future<String> sharedPluginCookieHeader({required String dataDir, required String domain}) {
+  final hook = _pluginCookieHeaderHook;
+  if (hook == null) throw StateError('Rust plugin cookie bridge is not bound');
+  return hook(dataDir: dataDir, domain: domain);
+}
+
+
+Future<String> sharedGetLibraryFolders({required String dbPath}) {
+  final hook = _getLibraryFoldersHook;
+  if (hook == null) throw StateError('Rust getLibraryFolders bridge is not bound');
+  return hook(dbPath: dbPath);
+}
+Future<void> sharedAddLibraryFolder({required String dbPath, required String path}) {
+  final hook = _addLibraryFolderHook;
+  if (hook == null) throw StateError('Rust addLibraryFolder bridge is not bound');
+  return hook(dbPath: dbPath, path: path);
+}
+Future<void> sharedRemoveLibraryFolder({required String dbPath, required String path}) {
+  final hook = _removeLibraryFolderHook;
+  if (hook == null) throw StateError('Rust removeLibraryFolder bridge is not bound');
+  return hook(dbPath: dbPath, path: path);
+}
+
 void bindCloudRustBridge({
   CloudProxyFn? cloudProxy,
   RsaPkcs1HexFn? rsaPkcs1Hex,
@@ -242,6 +303,13 @@ void bindCloudRustBridge({
   ParseSpkiFn? parseSpki,
   FetchPlaylistFn? fetchPlaylist,
   VerifyFallbackConfigFn? verifyFallbackConfig,
+  GetLibraryFoldersFn? getLibraryFolders,
+  AddLibraryFolderFn? addLibraryFolder,
+  RemoveLibraryFolderFn? removeLibraryFolder,
+  ResolveQsPlayFn? resolveQsPlay,
+  SanitizeMediaUrlFn? sanitizeMediaUrl,
+  NormalizeMediaRequestHeadersFn? normalizeMediaRequestHeaders,
+  PluginCookieHeaderFn? pluginCookieHeader,
   LxSearchFn? lxSearch,
   TxSearchAlbumsFn? txSearchAlbums,
   TxAlbumSongsFn? txAlbumSongs,
@@ -260,6 +328,13 @@ void bindCloudRustBridge({
   if (parseSpki != null) _parseSpkiHook = parseSpki;
   if (fetchPlaylist != null) _fetchPlaylistHook = fetchPlaylist;
   if (verifyFallbackConfig != null) _verifyFallbackConfigHook = verifyFallbackConfig;
+  if (getLibraryFolders != null) _getLibraryFoldersHook = getLibraryFolders;
+  if (addLibraryFolder != null) _addLibraryFolderHook = addLibraryFolder;
+  if (removeLibraryFolder != null) _removeLibraryFolderHook = removeLibraryFolder;
+  if (resolveQsPlay != null) _resolveQsPlayHook = resolveQsPlay;
+  if (sanitizeMediaUrl != null) _sanitizeMediaUrlHook = sanitizeMediaUrl;
+  if (normalizeMediaRequestHeaders != null) _normalizeMediaRequestHeadersHook = normalizeMediaRequestHeaders;
+  if (pluginCookieHeader != null) _pluginCookieHeaderHook = pluginCookieHeader;
   if (lxSearch != null) _lxSearchHook = lxSearch;
   if (txSearchAlbums != null) _txSearchAlbumsHook = txSearchAlbums;
   if (txAlbumSongs != null) _txAlbumSongsHook = txAlbumSongs;
