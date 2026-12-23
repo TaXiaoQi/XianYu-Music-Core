@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'client_hooks.dart';
 import 'json_safe.dart';
 import 'plugin_models.dart';
+import 'plugin_subscriptions.dart';
 
 /// 插件更新检查结果。
 class PluginUpdateCheckResult {
@@ -157,7 +158,7 @@ List<PluginSubscriptionItem> parsePluginSubscriptionItems(
     final out = <PluginSubscriptionItem>[];
     for (final it in list) {
       if (it is! Map) continue;
-      final url = jsonStringOrNull(it['url'])?.trim() ?? '';
+      final url = jsonNullableString(it['url'])?.trim() ?? '';
       final version = it['version'] is String
           ? jsonString(it['version']).trim()
           : null;
