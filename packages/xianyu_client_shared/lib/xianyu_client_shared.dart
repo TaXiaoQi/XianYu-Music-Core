@@ -32,3 +32,5 @@ export 'app_update_version.dart';
 export 'db_path.dart';
 export 'media_url.dart';
 export 'scan_settings_provider.dart';
+export 'plugin_search_core.dart';
+export 'plugin_dispatch_core.dart';
