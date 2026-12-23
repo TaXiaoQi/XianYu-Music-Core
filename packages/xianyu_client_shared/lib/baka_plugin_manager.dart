@@ -19,7 +19,7 @@ abstract interface class BakaPluginEngine {
     Map<String, String>? userVars,
   });
   String? normalizeQuality(dynamic raw);
-  List<String> get pluginQualityLadder;
+  List<String> get bakaQualityLadder;
   String pluginQualityString(String q);
   ResolvedMediaUrl? extractPlayableUrl(
     dynamic response, {
