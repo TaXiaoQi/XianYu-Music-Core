@@ -28,3 +28,4 @@ export 'plugin_user_vars.dart';
 export 'share_link_parser.dart';
 export 'plugin_quality_rules.dart';
 export 'cloud_registry_core.dart';
+export 'app_update_version.dart';
