@@ -672,6 +672,18 @@ PluginSearchResult mfItemToSearchResult(
   );
 }
 
+/// 构造插件队列条目中的 `onlineSongJson`（LX 可带归一化平台键）。
+String buildPluginCatalogSongJson(
+  PluginSource source,
+  PluginSearchResult r, {
+  String? sourceKey,
+}) => jsonEncode({
+  'pluginId': source.id,
+  'format': source.format.value,
+  if (sourceKey != null && sourceKey.isNotEmpty) 'source': sourceKey,
+  'musicInfo': r.toJson(),
+});
+
 int parseIntervalMs(String interval) {
   final m = RegExp(r'^(\d+):(\d+)$').firstMatch(interval.trim());
   if (m == null) return 0;

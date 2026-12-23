@@ -23,6 +23,33 @@ abstract interface class PluginCatalogEngineAdapter {
   Future<List<PluginSource>> loadSources();
 }
 
+/// 以回调构造目录服务所需引擎适配器（各端只需注入引擎方法）。
+class CallbackPluginCatalogEngineAdapter
+    implements PluginCatalogEngineAdapter {
+  CallbackPluginCatalogEngineAdapter({
+    required this.ensureLoaded,
+    required this.metadataOf,
+    required this.call,
+    required this.loadSources,
+  });
+
+  @override
+  final Future<Map<String, dynamic>?> Function(PluginSource source)
+  ensureLoaded;
+  @override
+  final Map<String, dynamic>? Function(String pluginId) metadataOf;
+  @override
+  final Future<dynamic> Function(
+    String pluginId,
+    String method,
+    List<dynamic> args, {
+    int timeoutMs,
+  })
+  call;
+  @override
+  final Future<List<PluginSource>> Function() loadSources;
+}
+
 const String pluginTopListCoverCacheKey = 'plugin.toplist_covers.v1';
 const int pluginTopListCoverTtlMs = 7 * 24 * 60 * 60 * 1000;
 
@@ -1290,4 +1317,207 @@ class PluginCatalogCore {
     }
     return results;
   }
+}
+
+/// 插件目录服务公共委托层：暴露两端共用的完整调用面。
+/// 各端 `PluginCatalogService` 继承本类，仅保留引擎适配构造、端专属静态
+/// 规则与队列项转换（QueueItem 模型不同）。
+class PluginCatalogServiceCore {
+  PluginCatalogServiceCore({
+    required PluginCatalogEngineAdapter adapter,
+    required List<PluginSource> sources,
+    int topListCoverFetchCap = 12,
+  }) : catalog = PluginCatalogCore(
+         engine: adapter,
+         sources: sources,
+         topListCoverFetchCap: topListCoverFetchCap,
+       );
+
+  final PluginCatalogCore catalog;
+
+  List<PluginSource> get musicFreeSources => catalog.musicFreeSources;
+  List<PluginSource> get lxToplistSources => catalog.lxToplistSources;
+
+  Future<Set<String>> availableMethods(PluginSource source) =>
+      catalog.availableMethods(source);
+
+  Future<bool> supportsTopLists(PluginSource source) =>
+      catalog.supportsTopLists(source);
+
+  Future<dynamic> callPlugin(
+    PluginSource source,
+    String method,
+    List<dynamic> args, {
+    int timeoutMs = 30000,
+  }) => catalog.callPlugin(source, method, args, timeoutMs: timeoutMs);
+
+  Future<List<MfSheetItem>> getTopLists(
+    PluginSource source, {
+    String? lxKey,
+  }) => catalog.getTopLists(source, lxKey: lxKey);
+
+  Future<List<PluginSearchResult>> getTopListDetail(
+    PluginSource source,
+    Map<String, dynamic> item, {
+    int page = 1,
+  }) => catalog.getTopListDetail(source, item, page: page);
+
+  Future<List<MfSheetItem>> enrichTopListCovers(
+    PluginSource source,
+    List<MfSheetItem> boards,
+  ) => catalog.enrichTopListCovers(source, boards);
+
+  Future<bool> supportsRecommendSheets(PluginSource source) =>
+      catalog.supportsRecommendSheets(source);
+
+  Future<List<MfSheetItem>> getRecommendSheets(
+    PluginSource source, {
+    String? lxKey,
+  }) => catalog.getRecommendSheets(source, lxKey: lxKey);
+
+  Future<({List<PluginSearchResult> songs, bool? isEnd})>
+  getMusicSheetInfoWithEnd(
+    PluginSource source,
+    Map<String, dynamic> item, {
+    int page = 1,
+  }) => catalog.getMusicSheetInfoWithEnd(source, item, page: page);
+
+  Future<List<PluginSearchResult>> getMusicSheetInfo(
+    PluginSource source,
+    Map<String, dynamic> item, {
+    int page = 1,
+  }) => catalog.getMusicSheetInfo(source, item, page: page);
+
+  Future<bool> supportsSheetImport(PluginSource source) =>
+      catalog.supportsSheetImport(source);
+
+  Future<List<Map<String, dynamic>>> importSheetRaw(
+    PluginSource source,
+    String urlLike,
+  ) => catalog.importSheetRaw(source, urlLike);
+
+  Future<List<PluginSearchResult>> importMusicSheet(
+    PluginSource source,
+    String urlLike,
+  ) => catalog.importMusicSheet(source, urlLike);
+
+  Future<PluginSearchResult?> importMusicItem(
+    PluginSource source,
+    String urlLike,
+  ) => catalog.importMusicItem(source, urlLike);
+
+  Future<MfSheetItem?> importSheetExact(
+    PluginSource source,
+    String keyword,
+  ) => catalog.importSheetExact(source, keyword);
+
+  Future<List<MfSheetItem>> searchSheets(
+    PluginSource source,
+    String keyword,
+  ) => catalog.searchSheets(source, keyword);
+
+  List<MfSheetItem> sheetFromImportedTracks(
+    PluginSource source,
+    String keyword,
+    List<Map<String, dynamic>> tracks,
+  ) => catalog.sheetFromImportedTracks(source, keyword, tracks);
+
+  Future<MfSheetItem> hostImportSheetItem(
+    PluginSource source,
+    String keyword,
+    HostSheetImportResult result,
+  ) => catalog.hostImportSheetItem(source, keyword, result);
+
+  Future<MfSheetItem?> kgFallbackSheet(PluginSource source, String keyword) =>
+      catalog.kgFallbackSheet(source, keyword);
+
+  Future<MfSheetItem?> qsFallbackSheet(PluginSource source, String keyword) =>
+      catalog.qsFallbackSheet(source, keyword);
+
+  Future<MfSheetItem?> wyFallbackSheet(PluginSource source, String keyword) =>
+      catalog.wyFallbackSheet(source, keyword);
+
+  Future<MfSheetItem?> txFallbackSheet(PluginSource source, String keyword) =>
+      catalog.txFallbackSheet(source, keyword);
+
+  Future<MfSheetItem?> kwFallbackSheet(PluginSource source, String keyword) =>
+      catalog.kwFallbackSheet(source, keyword);
+
+  Future<MfSheetItem?> mgFallbackSheet(PluginSource source, String keyword) =>
+      catalog.mgFallbackSheet(source, keyword);
+
+  Future<List<Map<String, dynamic>>> importHostSheetRaw(
+    PluginSource source,
+    String urlLike,
+  ) => catalog.importHostSheetRaw(source, urlLike);
+
+  Future<List<MfArtistItem>> searchArtists(
+    PluginSource source,
+    String keyword,
+  ) => catalog.searchArtists(source, keyword);
+
+  Future<List<PluginSearchResult>> getArtistWorks(
+    PluginSource source,
+    Map<String, dynamic> item, {
+    int page = 1,
+  }) => catalog.getArtistWorks(source, item, page: page);
+
+  Future<List<MfAlbumItem>> getArtistAlbums(
+    PluginSource source,
+    Map<String, dynamic> item, {
+    int page = 1,
+  }) => catalog.getArtistAlbums(source, item, page: page);
+
+  Future<String> getArtistInfo(
+    PluginSource source,
+    Map<String, dynamic> item,
+  ) => catalog.getArtistInfo(source, item);
+
+  Future<List<MfAlbumItem>> searchAlbums(
+    PluginSource source,
+    String keyword,
+  ) => catalog.searchAlbums(source, keyword);
+
+  Future<({List<PluginSearchResult> songs, bool? isEnd})>
+  getAlbumSongsWithEnd(
+    PluginSource source,
+    Map<String, dynamic> item, {
+    int page = 1,
+  }) => catalog.getAlbumSongsWithEnd(source, item, page: page);
+
+  Future<List<PluginSearchResult>> maybeFillQqDurations(
+    PluginSource source,
+    List<PluginSearchResult> list,
+  ) => catalog.maybeFillQqDurations(source, list);
+
+  Future<List<PluginSearchResult>> searchMusic(
+    PluginSource source,
+    String keyword, {
+    int limit = 30,
+  }) => catalog.searchMusic(source, keyword, limit: limit);
+
+  Future<List<PluginSearchResult>> tryCallList(
+    PluginSource source,
+    String method,
+    List<dynamic> args, {
+    int limit = 100,
+  }) => catalog.tryCallList(source, method, args, limit: limit);
+
+  Future<dynamic> tryCallRaw(
+    PluginSource source,
+    String method,
+    List<dynamic> args,
+  ) => catalog.tryCallRaw(source, method, args);
+
+  Future<List<Map<String, dynamic>>> tryCallRawList(
+    PluginSource source,
+    String method,
+    List<dynamic> args,
+  ) => catalog.tryCallRawList(source, method, args);
+
+  MfSheetItem toSheet(
+    Map<String, dynamic> m,
+    PluginSource source, {
+    dynamic categoryTitle,
+  }) => catalog.toSheet(m, source, categoryTitle: categoryTitle);
 }
