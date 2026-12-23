@@ -413,6 +413,8 @@ impl PluginEngine {
                         .map_err(|e| HostError::from(engine_error_message(&ctx, &e)))
                 })
                 .await
+                .map_err(|e| HostError::from(e.to_string()))
+                .and_then(|r| r)
             }),
         )
         .await;

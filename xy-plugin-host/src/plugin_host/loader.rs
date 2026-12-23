@@ -54,6 +54,8 @@ impl PluginEngine {
             inner.map_err(|e| HostError::from(engine_error_message(&ctx, &e)))
         })
         .await
+        .map_err(|e| HostError::from(e.to_string()))
+        .and_then(|r| r)
     }
 
     pub async fn load_musicfree(
@@ -192,7 +194,7 @@ impl PluginEngine {
                 .await
                 .insert(plugin_id.to_string(), instance);
             worker_for_drive.spawn_detached(async move {
-                rt_handle.drive().await;
+                let _ = rt_handle.drive().await;
             });
             result.lx_update_alerts = self.drain_pending_lx_alerts();
         } else {
@@ -251,18 +253,21 @@ async fn prepare_musicfree(
     let load_json: Result<String, HostError> = match setup_result {
         Err(e) => Err(e),
         Ok(()) => {
-            let outcome = tokio::time::timeout(
-                Duration::from_millis(LOAD_TIMEOUT_MS + 2000),
-                ctx.async_with(async |ctx| -> Result<String, HostError> {
-                    let globals = ctx.globals();
-                    let inner: rquickjs::Result<String> = (|| {
-                        let load: Function = globals.get("__xyLoadMusicFree")?;
-                        load.call((script.as_str(), user_vars_json.as_str()))
-                    })();
-                    inner.map_err(|e| HostError::from(engine_error_message(&ctx, &e)))
-                }),
-            )
-            .await;
+            let outcome =
+                tokio::time::timeout(Duration::from_millis(LOAD_TIMEOUT_MS + 2000), async {
+                    ctx.async_with(async |ctx| -> Result<String, HostError> {
+                        let globals = ctx.globals();
+                        let inner: rquickjs::Result<String> = (|| {
+                            let load: Function = globals.get("__xyLoadMusicFree")?;
+                            load.call((script.as_str(), user_vars_json.as_str()))
+                        })();
+                        inner.map_err(|e| HostError::from(engine_error_message(&ctx, &e)))
+                    })
+                    .await
+                    .map_err(|e| HostError::from(e.to_string()))
+                    .and_then(|r| r)
+                })
+                .await;
             match outcome {
                 Err(_) => Err(HostError::from("插件加载超时(30s)".to_string())),
                 Ok(Err(e)) => Err(e),
@@ -370,37 +375,40 @@ async fn prepare_lx(
     let load_json: Result<String, HostError> = match setup_result {
         Err(e) => Err(e),
         Ok(()) => {
-            let outcome = tokio::time::timeout(
-                Duration::from_millis(LOAD_TIMEOUT_MS + 2000),
-                ctx.async_with(async |ctx| -> Result<String, HostError> {
-                    let globals = ctx.globals();
-                    let inner: rquickjs::Result<Option<String>> = (|| {
-                        let setup: Function = globals.get("__xySetupLx")?;
-                        let setup_result: Value =
-                            setup.call((script_info_json.as_str(), script.as_str()))?;
-                        if !setup_result.is_null() && !setup_result.is_undefined() {
-                            // 同步加载失败，返回错误 JSON
-                            let s = rquickjs::String::from_js(&ctx, setup_result)?;
-                            return Ok(Some(s.to_string()?));
+            let outcome =
+                tokio::time::timeout(Duration::from_millis(LOAD_TIMEOUT_MS + 2000), async {
+                    ctx.async_with(async |ctx| -> Result<String, HostError> {
+                        let globals = ctx.globals();
+                        let inner: rquickjs::Result<Option<String>> = (|| {
+                            let setup: Function = globals.get("__xySetupLx")?;
+                            let setup_result: Value =
+                                setup.call((script_info_json.as_str(), script.as_str()))?;
+                            if !setup_result.is_null() && !setup_result.is_undefined() {
+                                // 同步加载失败，返回错误 JSON
+                                let s = rquickjs::String::from_js(&ctx, setup_result)?;
+                                return Ok(Some(s.to_string()?));
+                            }
+                            Ok(None)
+                        })();
+                        match inner {
+                            Err(e) => return Err(HostError::from(engine_error_message(&ctx, &e))),
+                            Ok(Some(json)) => return Ok(json),
+                            Ok(None) => {}
                         }
-                        Ok(None)
-                    })();
-                    match inner {
-                        Err(e) => return Err(HostError::from(engine_error_message(&ctx, &e))),
-                        Ok(Some(json)) => return Ok(json),
-                        Ok(None) => {}
-                    }
-                    // 等待 inited 事件（驱动 job 队列直到 resolve/reject）
-                    let init_promise: Promise = match globals.get("__xyLxInitPromise") {
-                        Ok(p) => p,
-                        Err(e) => return Err(HostError::from(engine_error_message(&ctx, &e))),
-                    };
-                    promise_to_json(&ctx, init_promise)
-                        .await
-                        .map_err(|e| HostError::from(engine_error_message(&ctx, &e)))
-                }),
-            )
-            .await;
+                        // 等待 inited 事件（驱动 job 队列直到 resolve/reject）
+                        let init_promise: Promise = match globals.get("__xyLxInitPromise") {
+                            Ok(p) => p,
+                            Err(e) => return Err(HostError::from(engine_error_message(&ctx, &e))),
+                        };
+                        promise_to_json(&ctx, init_promise)
+                            .await
+                            .map_err(|e| HostError::from(engine_error_message(&ctx, &e)))
+                    })
+                    .await
+                    .map_err(|e| HostError::from(e.to_string()))
+                    .and_then(|r| r)
+                })
+                .await;
             match outcome {
                 Err(_) => Err(HostError::from("LX 插件初始化超时(30s)".to_string())),
                 Ok(Err(e)) => Err(e),

@@ -124,7 +124,7 @@ bytes = { version = "1", optional = true }
 tokio = { version = "1.48.0", features = ["sync", "rt-multi-thread", "time", "macros", "fs", "io-util", "net"] }
 rustfft = { version = "6.4.1", optional = true }
 base64 = { version = "0.22.1", optional = true }
-rusqlite = { version = "0.32.1", features = ["bundled"] , optional = true}
+rusqlite = { version = "0.41.1", features = ["bundled"] , optional = true}
 time = { version = "0.3", features = ["formatting", "parsing", "local-offset"] }
 encoding_rs = { version = "0.8", optional = true }
 thiserror = { version = "2", optional = true }
@@ -139,8 +139,8 @@ tempfile = { version = "3", optional = true }
 hmac = { version = "0.12", optional = true }
 num-bigint = { version = "0.4", optional = true }
 # 兜底模块签名校验（服务端私钥签发 → 客户端内嵌公钥验签）
-ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
-quick-xml = { version = "0.39.2", optional = true }
+ed25519-dalek = { version = "3", default-features = false, features = ["alloc"] }
+quick-xml = { version = "0.41", optional = true }
 rayon = { version = "1.10", optional = true }
 walkdir = { version = "2", optional = true }
 symphonia = { version = "0.5.5", default-features = false, features = ["aac", "adpcm", "aiff", "alac", "flac", "isomp4", "mp3", "ogg", "pcm", "vorbis", "wav"] , optional = true}
