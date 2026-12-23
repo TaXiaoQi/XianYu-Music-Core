@@ -27,27 +27,51 @@ abstract interface class PluginCatalogEngineAdapter {
 class CallbackPluginCatalogEngineAdapter
     implements PluginCatalogEngineAdapter {
   CallbackPluginCatalogEngineAdapter({
-    required this.ensureLoaded,
-    required this.metadataOf,
-    required this.call,
-    required this.loadSources,
-  });
+    required Future<Map<String, dynamic>?> Function(PluginSource source)
+    ensureLoaded,
+    required Map<String, dynamic>? Function(String pluginId) metadataOf,
+    required Future<dynamic> Function(
+      String pluginId,
+      String method,
+      List<dynamic> args, {
+      int timeoutMs,
+    })
+    call,
+    required Future<List<PluginSource>> Function() loadSources,
+  }) : _ensureLoaded = ensureLoaded,
+       _metadataOf = metadataOf,
+       _call = call,
+       _loadSources = loadSources;
 
-  @override
   final Future<Map<String, dynamic>?> Function(PluginSource source)
-  ensureLoaded;
-  @override
-  final Map<String, dynamic>? Function(String pluginId) metadataOf;
-  @override
+  _ensureLoaded;
+  final Map<String, dynamic>? Function(String pluginId) _metadataOf;
   final Future<dynamic> Function(
     String pluginId,
     String method,
     List<dynamic> args, {
     int timeoutMs,
   })
-  call;
+  _call;
+  final Future<List<PluginSource>> Function() _loadSources;
+
   @override
-  final Future<List<PluginSource>> Function() loadSources;
+  Future<Map<String, dynamic>?> ensureLoaded(PluginSource source) =>
+      _ensureLoaded(source);
+
+  @override
+  Map<String, dynamic>? metadataOf(String pluginId) => _metadataOf(pluginId);
+
+  @override
+  Future<dynamic> call(
+    String pluginId,
+    String method,
+    List<dynamic> args, {
+    int timeoutMs = 30000,
+  }) => _call(pluginId, method, args, timeoutMs: timeoutMs);
+
+  @override
+  Future<List<PluginSource>> loadSources() => _loadSources();
 }
 
 const String pluginTopListCoverCacheKey = 'plugin.toplist_covers.v1';
