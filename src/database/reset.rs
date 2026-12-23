@@ -11,7 +11,7 @@ use std::path::Path;
 /// 确保「清空应用数据」不残留已删除歌曲的统计与会话脏数据。
 pub fn clear_all_app_data(conn: &mut Connection, data_dir: &Path) -> Result<(), CoreError> {
     crate::database::schema::ensure_base_schema(conn)?;
-    crate::settings_store::ensure_settings_kv_schema(conn)?;
+    crate::database::schema::ensure_settings_kv_schema(conn)?;
 
     let tx = conn.transaction().map_err(|e| e.to_string())?;
 
@@ -77,7 +77,7 @@ mod tests {
         let mut conn = Connection::open_in_memory().unwrap();
         configure_connection(&conn).unwrap();
         ensure_base_schema(&conn).unwrap();
-        crate::settings_store::ensure_settings_kv_schema(&conn).unwrap();
+        crate::database::schema::ensure_settings_kv_schema(&conn).unwrap();
 
         conn.execute("INSERT INTO artists (id, name) VALUES (1, 'Artist')", [])
             .unwrap();

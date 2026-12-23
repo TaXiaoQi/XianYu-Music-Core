@@ -1,5 +1,6 @@
 use crate::error::CoreError;
 pub mod migrations;
+pub mod repair;
 pub mod reset;
 pub mod schema;
 pub mod state;

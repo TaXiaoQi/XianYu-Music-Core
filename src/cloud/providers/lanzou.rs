@@ -20,11 +20,11 @@ use crate::error::CoreError;
 use regex::Regex;
 use serde_json::{json, Value};
 
-use super::super::http::{self, Body, Outbound};
 use super::super::types::{
     direct_link_json, file_json, list_result_json, share_parse_json, CloudOut, CloudReq,
 };
 use super::super::{biz_err, pre_parse_share, require_cred};
+use crate::http::{self, Body, Outbound};
 
 const UA: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1";
 /// 分享页 2026-10 改版仅 PC UA 下返回内联 sign + ajaxfile.php 结构。

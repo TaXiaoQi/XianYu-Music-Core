@@ -7,9 +7,9 @@ use base64::Engine;
 use serde_json::{json, Map, Value};
 
 use crate::cloud::biz_err;
-use crate::cloud::http::{self, Outbound};
 pub(super) use crate::cloud::types::CloudReq;
 use crate::error::CoreError;
+use crate::http::{self, Outbound};
 
 /// 登录状态机统一结果类型：错误直接携带 `(HTTP 状态码, 文案)`。
 pub(super) type LResult<T> = Result<T, (i32, String)>;

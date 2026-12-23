@@ -30,10 +30,8 @@ pub mod auth_crypto;
 #[cfg(feature = "full")]
 pub mod cloud_filename;
 #[cfg(feature = "full")]
-pub mod cloud_meta;
-#[cfg(feature = "full")]
 pub mod creds_ledger; // 网盘凭据账本单点（Desktop cloudCredentialsStore / Mobile cloud_credentials_store 收敛）
-pub mod http;
+pub use crate::http; // 兼容旧路径 cloud::http；实现位于底层 http 模块
 #[cfg(feature = "full")]
 pub mod login; // 网盘登录状态机单点（桌面 TS providers 登录逻辑收敛到 Core）
 pub mod parser;

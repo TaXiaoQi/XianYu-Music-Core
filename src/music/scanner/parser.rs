@@ -373,10 +373,10 @@ fn normalize_codec(short_name: &str) -> String {
 fn detect_audio_identity(path: &Path, ext: &str) -> AudioIdentity {
     // DSD（dsf/dff）：symphonia 不识别，改用自带头解析。
     if matches!(ext.to_ascii_lowercase().as_str(), "dsf" | "dff") {
-        if let Ok(info) = crate::player::dsd_dop::parse_dsd_info(&path.to_string_lossy()) {
+        if let Ok(info) = crate::audio_codec::dsd_dop::parse_dsd_info(&path.to_string_lossy()) {
             let container = match info.format {
-                crate::player::dsd_dop::DsdFormat::Dsf => "dsf".to_string(),
-                crate::player::dsd_dop::DsdFormat::Dff => "dff".to_string(),
+                crate::audio_codec::dsd_dop::DsdFormat::Dsf => "dsf".to_string(),
+                crate::audio_codec::dsd_dop::DsdFormat::Dff => "dff".to_string(),
             };
             return AudioIdentity {
                 container: Some(container),
@@ -403,13 +403,13 @@ fn detect_audio_identity(path: &Path, ext: &str) -> AudioIdentity {
     };
 
     // QMC 加密文件：先套解密读取器，再推断实际扩展名给 Symphonia 提示。
-    let qmc_inner = crate::player::qmc2::inner_audio_extension(ext);
+    let qmc_inner = crate::audio_codec::qmc2::inner_audio_extension(ext);
     let actual_ext = qmc_inner.unwrap_or(ext);
 
     let media_source: Box<dyn symphonia::core::io::MediaSource> = if qmc_inner.is_some() {
-        match crate::player::qmc2::detect_qmc_crypto(path) {
+        match crate::audio_codec::qmc2::detect_qmc_crypto(path) {
             Some(crypto) => {
-                let reader = crate::player::qmc2::QmcDecryptReader::new(file, crypto);
+                let reader = crate::audio_codec::qmc2::QmcDecryptReader::new(file, crypto);
                 Box::new(reader)
             }
             None => Box::new(file),

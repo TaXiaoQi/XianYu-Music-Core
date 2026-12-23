@@ -29,11 +29,11 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 use serde_json::{json, Value};
 
-use super::super::http;
 use super::super::types::{
     direct_link_json, file_json, list_result_json, share_parse_json, CloudOut, CloudReq,
 };
 use super::super::{biz_err, pre_parse_share, require_cred};
+use crate::http;
 
 const APP_ID: &str = "250528";
 const SAVE_DIR: &str = "/apps/弦予音乐";

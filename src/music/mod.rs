@@ -1,6 +1,8 @@
 #[cfg(feature = "full")]
 pub mod auth;
 #[cfg(feature = "full")]
+pub mod cloud_meta; // 云端音频头部元数据预探（封面/歌词/时长索引）
+#[cfg(feature = "full")]
 pub mod cover_url; // 封面 URL 纯函数单点实现（网易 picId 加密 / 酷我封面尺寸归一）
 #[cfg(feature = "full")]
 pub mod covers;
@@ -48,6 +50,8 @@ pub mod playlist_sync_ops; // v2 歌单同步 ops 应用单点实现
 #[cfg(feature = "full")]
 pub mod quality; // 音质梯子/别名/降级映射单点实现
 pub mod recommend; // 每日推荐算法 DSL 模型与纯函数执行单点实现
+#[cfg(feature = "full")]
+pub mod remote_scanner; // 远端 WebDAV 库扫描/同步（依赖 remote 存储与 music 领域）
 #[cfg(feature = "full")]
 pub mod removal; // 曲库移除三档语义/移除计划/回收站（三端共用，平台差异留端侧）
 #[cfg(feature = "full")]

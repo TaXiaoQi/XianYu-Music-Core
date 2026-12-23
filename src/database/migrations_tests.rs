@@ -54,7 +54,7 @@ fn test_repair_gbk_tag_mojibake_heals_library_and_session() {
 			)
 			.unwrap();
 
-    crate::music::library::repair_gbk_tag_mojibake(&conn).unwrap();
+    crate::database::repair::repair_gbk_tag_mojibake(&conn).unwrap();
 
     let (title, artist, album, names): (String, String, String, String) = conn
         .query_row(
@@ -90,7 +90,7 @@ fn test_repair_gbk_tag_mojibake_heals_library_and_session() {
     assert!(!session.contains("ºÚÅÂ²»ÅÂºÚ"));
 
     // 幂等：重复执行不再变化
-    crate::music::library::repair_gbk_tag_mojibake(&conn).unwrap();
+    crate::database::repair::repair_gbk_tag_mojibake(&conn).unwrap();
     let title_again: String = conn
         .query_row("SELECT title FROM songs WHERE id = 1", [], |r| r.get(0))
         .unwrap();

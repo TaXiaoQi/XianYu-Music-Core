@@ -1,12 +1,12 @@
-use super::cache;
-use super::repository::{replace_remote_files, update_song_cache_path, update_sync_status};
-use super::types::{RemoteFileEntry, RemoteSourceCredentials, RemoteSyncResult};
-use super::webdav;
+use super::covers;
+use super::scanner::{apply_scan_changes, parse_song_from_file};
+use super::types::Song;
+use super::utils::{i64_to_bool, i64_to_u64_opt, i64_to_u8_opt};
 use crate::error::CoreError;
-use crate::music::covers;
-use crate::music::scanner::{apply_scan_changes, parse_song_from_file};
-use crate::music::types::Song;
-use crate::music::utils::{i64_to_bool, i64_to_u64_opt, i64_to_u8_opt};
+use crate::remote::cache;
+use crate::remote::repository::{replace_remote_files, update_song_cache_path, update_sync_status};
+use crate::remote::types::{RemoteFileEntry, RemoteSourceCredentials, RemoteSyncResult};
+use crate::remote::webdav;
 use rusqlite::params;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -33,7 +33,7 @@ fn title_from_name(name: &str) -> String {
 
 /// percent-decode：WebDAV 路径常带 %XX 编码的中文目录名，不解码则专辑名乱码
 /// （统一复用 `cloud::http::url_decode`：'+' 不转空格，解码失败按 UTF-8 替换字符）。
-use crate::cloud::http::url_decode as percent_decode;
+use crate::http::url_decode as percent_decode;
 
 /// 泛音乐目录名（声影同款精选）：歌曲所在目录命中这些名字时没有专辑
 /// 语义，专辑名向上一级回退，避免「专辑=Music」。
@@ -102,7 +102,7 @@ fn split_filename_title_artist(name: &str) -> Option<(String, String)> {
 fn refresh_artist_fields(song: &mut Song, artist: String) {
     // 多艺人拆分与本地曲库同构（A/B、A、B、A& B、A feat. B → 多歌手），
     // 主 artist 字段保持整串兼容既有单值消费方。
-    let names = crate::music::scanner::split_artist_names(&artist);
+    let names = super::scanner::split_artist_names(&artist);
     song.artist = artist.clone();
     song.artist_names = names.clone();
     song.effective_artist_names = names;
@@ -574,7 +574,7 @@ pub async fn sync_source_with_options(
     // 目录封面（声影 g13 同款）：同目录歌曲共享一张封面，按目录缓存探测
     // 结果——每目录至多一轮候选 GET（命中即停/全 404 放弃），不重复探测。
     let covers_dir = covers_dir.map(Path::to_path_buf).unwrap_or_else(|| {
-        crate::music::scanner::derive_cover_cache_dir(db_path)
+        super::scanner::derive_cover_cache_dir(db_path)
             .unwrap_or_else(|| cache_root.join("cover_cache"))
     });
     let mut dir_covers: HashMap<String, Option<String>> = HashMap::new();
@@ -659,5 +659,5 @@ pub async fn sync_source_with_options(
 }
 
 #[cfg(test)]
-#[path = "scanner_tests.rs"]
+#[path = "remote_scanner_tests.rs"]
 mod tests;

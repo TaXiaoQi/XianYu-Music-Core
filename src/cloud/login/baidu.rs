@@ -3,8 +3,8 @@
 use regex::Regex;
 use serde_json::{Map, Value};
 
-use crate::cloud::http;
 use crate::cloud::md5_hex;
+use crate::http;
 
 use super::common::*;
 use super::request::get_follow;

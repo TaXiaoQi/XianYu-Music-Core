@@ -226,7 +226,7 @@ pub fn query_param(url: &str, key: &str) -> Option<String> {
     for seg in q.split(['#', '&']) {
         let parts: Vec<&str> = seg.split('=').collect();
         if parts.len() == 2 && parts[0] == key && !parts[1].is_empty() {
-            return Some(super::http::url_decode(parts[1]));
+            return Some(crate::http::url_decode(parts[1]));
         }
     }
     None

@@ -3,7 +3,7 @@
 use serde_json::{Map, Value};
 use url::Url;
 
-use crate::cloud::http::{self, Body, Outbound};
+use crate::http::{self, Body, Outbound};
 
 use super::common::{lerr, net_err, LResult};
 

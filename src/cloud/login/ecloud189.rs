@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 use url::Url;
 
 use crate::cloud::auth_crypto;
-use crate::cloud::http;
+use crate::http;
 
 use super::common::*;
 use super::gate::*;

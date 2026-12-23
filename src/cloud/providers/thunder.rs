@@ -21,11 +21,11 @@ use super::super::md5_hex;
 
 use serde_json::{json, Value};
 
-use super::super::http;
 use super::super::types::{
     direct_link_json, file_json, list_result_json, share_parse_json, CloudOut, CloudReq,
 };
 use super::super::{biz_err, pre_parse_share, require_cred};
+use crate::http;
 
 const API: &str = "https://api-pan.xunlei.com/drive/v1";
 const XLUSER: &str = "https://xluser-ssl.xunlei.com/v1";

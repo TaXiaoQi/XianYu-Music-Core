@@ -383,7 +383,7 @@ pub fn run_migrations(conn: &Connection) -> Result<(), CoreError> {
     migrate_playback_session(conn)?;
     migrate_song_backgrounds(conn)?;
     // GBK 标签乱码修复为容错调用：修复失败不阻断启动，下次启动重试
-    if let Err(e) = crate::music::library::repair_gbk_tag_mojibake(conn) {
+    if let Err(e) = crate::database::repair::repair_gbk_tag_mojibake(conn) {
         log::warn!("[migrations] repair_gbk_tag_mojibake failed: {}", e);
     }
     Ok(())

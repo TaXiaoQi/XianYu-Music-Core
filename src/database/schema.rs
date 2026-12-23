@@ -376,3 +376,16 @@ pub fn ensure_base_schema(conn: &Connection) -> Result<(), CoreError> {
 
     Ok(())
 }
+
+/// 确保设置 kv 表存在（供统计库初始化、备份、重置等共用）。
+pub fn ensure_settings_kv_schema(conn: &Connection) -> Result<(), CoreError> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS settings_kv (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL,
+            updated_at INTEGER NOT NULL DEFAULT 0
+        );",
+    )
+    .map_err(|e| e.to_string())
+    .map_err(CoreError::from)
+}

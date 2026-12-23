@@ -17,10 +17,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-use crate::music::covers;
-use crate::music::tags::{
-    extract_embedded_lyrics, find_embedded_picture, read_tagged_file_from_path,
-};
+use super::covers;
+use super::tags::{extract_embedded_lyrics, find_embedded_picture, read_tagged_file_from_path};
 
 /// 头部拉取上限：探针只读头部标签，拿不到就放弃（不打扰播放）。
 const HEAD_RANGE_BYTES: u64 = 2 * 1024 * 1024;

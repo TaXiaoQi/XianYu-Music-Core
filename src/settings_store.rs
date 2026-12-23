@@ -15,19 +15,7 @@ use crate::error::CoreError;
 use rusqlite::Connection;
 use serde_json::{Map, Value};
 
-/// 确保设置 kv 表存在（复用统计库连接，幂等）。
-pub fn ensure_settings_kv_schema(conn: &Connection) -> Result<(), CoreError> {
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS settings_kv (
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL,
-            updated_at INTEGER NOT NULL DEFAULT 0
-        );",
-    )
-    .map_err(|e| e.to_string())
-    .map_err(CoreError::from)
-}
-
+pub use crate::database::schema::ensure_settings_kv_schema;
 /// 全量读取：返回 `{ "字段名": 原始JSON值, ... }` 对象 JSON 串。
 /// 值列本身即 JSON 文本：合法 JSON 直接按原样嵌入（不重新解析/重排键序），
 /// 非法文本按 JSON 字符串转义兜底。

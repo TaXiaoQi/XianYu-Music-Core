@@ -5,15 +5,15 @@ use super::*;
 /// 将 QMC 加密文件解密后交给 lofty 读取标签。
 /// 先尝试流式解密读取器（内存效率高），按解密后格式提示文件类型。
 pub fn read_qmc_tagged_file(path: &Path, options: ParseOptions) -> Option<TaggedFile> {
-    let crypto = crate::player::qmc2::detect_qmc_crypto(path)?;
+    let crypto = crate::audio_codec::qmc2::detect_qmc_crypto(path)?;
     let file = File::open(path).ok()?;
-    let reader = crate::player::qmc2::QmcDecryptReader::new(file, crypto);
+    let reader = crate::audio_codec::qmc2::QmcDecryptReader::new(file, crypto);
 
     // 推断解密后实际格式（qmcflac→flac、mgg→ogg、qmc0→mp3 等）
     let inner_ext = path
         .extension()
         .and_then(|e| e.to_str())
-        .and_then(crate::player::qmc2::inner_audio_extension);
+        .and_then(crate::audio_codec::qmc2::inner_audio_extension);
     let mut probe = if let Some(ext) = inner_ext {
         let mut p = Probe::new(reader);
         if let Ok(ft) = lofty_file_type_from_ext(ext) {

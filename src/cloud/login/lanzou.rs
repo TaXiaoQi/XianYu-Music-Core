@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use regex::Regex;
 use serde_json::Value;
 
-use crate::cloud::http::Outbound;
 use crate::cloud::md5_hex;
+use crate::http::Outbound;
 
 use super::common::*;
 use super::gate::*;

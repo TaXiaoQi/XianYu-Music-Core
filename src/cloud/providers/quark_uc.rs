@@ -5,11 +5,11 @@
 
 use serde_json::{json, Value};
 
-use super::super::http;
 use super::super::types::{
     direct_link_json, list_result_json, share_parse_json, CloudOut, CloudReq,
 };
 use super::super::{biz_err, pre_parse_share, require_cred};
+use crate::http;
 
 struct Brand {
     api_host: &'static str,

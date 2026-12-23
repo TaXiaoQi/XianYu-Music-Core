@@ -11,6 +11,8 @@
 #![cfg_attr(test, allow(non_snake_case))]
 
 #[cfg(feature = "full")]
+pub mod audio_codec; // 音频底层编解码/容器探测（QMC2 解密、DSD 探测）
+#[cfg(feature = "full")]
 pub mod audio_convert; // 音频格式转换（WAV/FLAC/MP3 等纯 Rust 编解码）
 pub mod build_info; // 构建渠道 / 构建标识（官方构建与社区自编译隔离）
 pub mod cloud; // 云盘 provider（百度/阿里/夸克/123 等）
@@ -28,6 +30,7 @@ pub mod fallback_verify; // 兜底模块签名校验
 pub mod filename_meta; // 文件名元数据解析
 #[cfg(feature = "full")]
 pub mod host_crypto; // 平台签名 / 加密算法
+pub mod http; // 通用出站 HTTP 封装（SSRF 校验 / 手动重定向 / Cookie）
 #[cfg(feature = "full")]
 pub mod leaderboard; // 排行榜 payload 归一化
 #[cfg(feature = "full")]
@@ -56,6 +59,8 @@ pub mod settings_sync; // 设置同步
 pub mod statistics; // 听歌统计
 #[cfg(feature = "full")]
 pub mod sync; // 自动同步触发面：DirtySection 枚举/防抖常量/变更→同步域映射单点
+#[cfg(feature = "full")]
+pub mod text_encoding; // 通用文本编码修复（Latin-1/GBK 乱码自愈）
 #[cfg(feature = "full")]
 pub mod toolbox; // 下载 / 重命名 / QMC 解密等工具
 pub mod trial; // 30 天全功能试用状态计算（本地 + 服务端时间合并）
