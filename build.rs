@@ -66,6 +66,7 @@ fn main() {
         "XY_BUILD_CHANNEL",
         "XY_BUILD_COMMIT",
         "XY_OFFICIAL_API_SECRET",
+        "XY_OFFICIAL_BASE_URL",
         "XY_OFFICIAL_ENV_FILE",
     ] {
         println!("cargo:rerun-if-env-changed={var}");
@@ -100,6 +101,12 @@ fn main() {
     // （CI 场景密钥本来就在进程环境里，重复下发无害且保持行为一致。）
     if !secret.is_empty() {
         println!("cargo:rustc-env=XY_OFFICIAL_API_SECRET={secret}");
+    }
+
+    // 可选：覆盖官方账号服务器默认地址（官方构建下生效；留空用代码内置默认值）。
+    let official_base_url = pick("XY_OFFICIAL_BASE_URL", &file_vars).unwrap_or_default();
+    if !official_base_url.is_empty() {
+        println!("cargo:rustc-env=XY_OFFICIAL_BASE_URL={official_base_url}");
     }
 
     // 只输出密钥指纹（非密钥本身），确保密钥变化时 cargo 会重新编译本 crate。

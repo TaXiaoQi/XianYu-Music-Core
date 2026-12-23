@@ -61,9 +61,13 @@ const OFFICIAL_AUTH_BASE_URL: &str = "https://api.xianyumusic.cn/api";
 
 /// 默认后端地址：仅官方构建默认指向官方服务器；社区构建默认留空，
 /// 由用户填写自部署服务器地址，避免误连官方服务器。
-/// 仅支持 HTTPS，避免 Nginx 重定向丢失 POST 请求体
+/// 仅支持 HTTPS，避免 Nginx 重定向丢失 POST 请求体。
+/// 官方构建可经编译期注入 `XY_OFFICIAL_BASE_URL`（Ops 库 .env.client）覆盖默认地址。
 pub const DEFAULT_AUTH_BASE_URL: &str = if crate::build_info::IS_OFFICIAL_BUILD {
-    OFFICIAL_AUTH_BASE_URL
+    match option_env!("XY_OFFICIAL_BASE_URL") {
+        Some("") | None => OFFICIAL_AUTH_BASE_URL,
+        Some(url) => url,
+    }
 } else {
     ""
 };

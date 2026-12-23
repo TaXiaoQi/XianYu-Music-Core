@@ -29,6 +29,7 @@
 | --- | --- |
 | `XY_BUILD_CHANNEL=official` | 标记官方渠道；未设置或其它值均按 `community` 处理 |
 | `XY_OFFICIAL_API_SECRET` | 官方账号服务器当前 `API_SECRET`；**只放在 CI Secret，禁止入 Git** |
+| `XY_OFFICIAL_BASE_URL` | 可选，覆盖官方账号服务器默认地址（官方构建下生效；Ops 库 `.env.client` 可填） |
 | `XY_BUILD_COMMIT` | 可选，构建 commit（默认 `unknown`） |
 
 - 桌面端：`.github/workflows/release.yml` 已注入上述变量，发布前校验 Secret 非空。
