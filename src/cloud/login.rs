@@ -1004,7 +1004,7 @@ fn mobile139_valid_basic(v: &str) -> bool {
 
 fn mobile139_account_from_authorization(authorization: &str) -> Value {
     let mut nickname = "移动云盘".to_string();
-    if let Some(bytes) = B64.decode(authorization).ok() {
+    if let Ok(bytes) = B64.decode(authorization) {
         if let Ok(decoded) = String::from_utf8(bytes) {
             let segs: Vec<&str> = decoded.split(':').collect();
             if segs.len() >= 2 {
