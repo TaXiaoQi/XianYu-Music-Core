@@ -26,3 +26,4 @@ export 'plugin_store.dart';
 export 'plugin_subscriptions.dart';
 export 'plugin_user_vars.dart';
 export 'share_link_parser.dart';
+export 'plugin_quality_rules.dart';

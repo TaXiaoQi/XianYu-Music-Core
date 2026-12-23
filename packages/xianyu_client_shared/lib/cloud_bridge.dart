@@ -20,12 +20,22 @@ typedef RsaPkcs1B64Fn =
 typedef AesEcbPkcs7B64Fn =
     String Function({required String plain, required String key});
 typedef ParseSpkiFn = (String, String)? Function({required String b64Key});
+typedef FetchPlaylistFn =
+    Future<String> Function({required String source, required String rawId});
+typedef VerifyFallbackConfigFn =
+    Future<String> Function({
+      required String configJson,
+      required String signature,
+      String? keyId,
+    });
 
 CloudProxyFn? _cloudProxyHook;
 RsaPkcs1HexFn? _rsaPkcs1HexHook;
 RsaPkcs1B64Fn? _rsaPkcs1B64Hook;
 AesEcbPkcs7B64Fn? _aesEcbPkcs7B64Hook;
 ParseSpkiFn? _parseSpkiHook;
+FetchPlaylistFn? _fetchPlaylistHook;
+VerifyFallbackConfigFn? _verifyFallbackConfigHook;
 
 Future<String> sharedCloudProxy({required String reqJson}) {
   final hook = _cloudProxyHook;
@@ -91,16 +101,43 @@ String? sharedAesEcbPkcs7B64({required String plain, required String key}) {
   }
 }
 
+Future<String> sharedFetchPlaylistFromSource({
+  required String source,
+  required String rawId,
+}) {
+  final hook = _fetchPlaylistHook;
+  if (hook == null) {
+    throw StateError('Rust playlist bridge is not bound');
+  }
+  return hook(source: source, rawId: rawId);
+}
+
+Future<String> sharedVerifyFallbackConfigSignature({
+  required String configJson,
+  required String signature,
+  String? keyId,
+}) {
+  final hook = _verifyFallbackConfigHook;
+  if (hook == null) {
+    throw StateError('Rust fallback verify bridge is not bound');
+  }
+  return hook(configJson: configJson, signature: signature, keyId: keyId);
+}
+
 void bindCloudRustBridge({
   CloudProxyFn? cloudProxy,
   RsaPkcs1HexFn? rsaPkcs1Hex,
   RsaPkcs1B64Fn? rsaPkcs1B64,
   AesEcbPkcs7B64Fn? aesEcbPkcs7B64,
   ParseSpkiFn? parseSpki,
+  FetchPlaylistFn? fetchPlaylist,
+  VerifyFallbackConfigFn? verifyFallbackConfig,
 }) {
   if (cloudProxy != null) _cloudProxyHook = cloudProxy;
   if (rsaPkcs1Hex != null) _rsaPkcs1HexHook = rsaPkcs1Hex;
   if (rsaPkcs1B64 != null) _rsaPkcs1B64Hook = rsaPkcs1B64;
   if (aesEcbPkcs7B64 != null) _aesEcbPkcs7B64Hook = aesEcbPkcs7B64;
   if (parseSpki != null) _parseSpkiHook = parseSpki;
+  if (fetchPlaylist != null) _fetchPlaylistHook = fetchPlaylist;
+  if (verifyFallbackConfig != null) _verifyFallbackConfigHook = verifyFallbackConfig;
 }
