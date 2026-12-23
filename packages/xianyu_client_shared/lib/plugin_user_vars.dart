@@ -157,6 +157,17 @@ class PluginUserVarValuesNotifier
   }
 }
 
+/// 解析插件用户变量（MF 沙箱插件才支持；未启用/加载失败返回空表）。
+Future<List<PluginUserVar>> resolvePluginUserVars({
+  required bool usesMfSandbox,
+  required Future<Map<String, dynamic>?> Function() ensureLoaded,
+}) async {
+  if (!usesMfSandbox) return const [];
+  final metadata = await ensureLoaded();
+  if (metadata == null) return const [];
+  return PluginUserVar.normalize(metadata['userVariables']);
+}
+
 final pluginUserVarValuesProvider =
     StateNotifierProvider<
       PluginUserVarValuesNotifier,
