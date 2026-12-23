@@ -69,28 +69,33 @@ class SecureStore {
   static Future<void> write(String key, String value) async {
     try {
       await _storage.write(key: key, value: value);
+      // 清理可能残留的旧 fallback，避免安全存储后续不可用时读到旧值。
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        if (prefs.containsKey(key)) await prefs.remove(key);
+      } catch (_) {}
     } catch (_) {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(key, value);
     }
   }
 
-  /// 删除（同时清理安全存储与回退/旧键位置）。
+  /// 删除：同时清理安全存储与 SharedPreferences 中的明文回退副本。
   static Future<void> delete(String key, {String? legacyPrefsKey}) async {
     try {
       await _storage.delete(key: key);
     } catch (e) {
       debugPrint('secure_store: 删除安全存储键失败: $e');
     }
-    if (legacyPrefsKey != null) {
-      try {
-        final prefs = await SharedPreferences.getInstance();
-        await prefs.remove(legacyPrefsKey);
-      } catch (_) {
-        // prefs 不可用时清理尽力而为
-      }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(key);
+      if (legacyPrefsKey != null) await prefs.remove(legacyPrefsKey);
+    } catch (_) {
+      // prefs 不可用时忽略，不影响安全存储删除结果
     }
   }
+
 }
 
 // ── 本地文本密封（登录 token / 网盘凭据本地落盘）──────────
