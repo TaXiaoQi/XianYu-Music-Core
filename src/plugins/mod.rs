@@ -13,6 +13,8 @@ mod full;
 #[cfg(feature = "full")]
 pub mod resolve_plan;
 #[cfg(feature = "full")]
+pub mod runtime_rules;
+#[cfg(feature = "full")]
 pub mod sync_fingerprint;
 #[cfg(feature = "full")]
 pub mod update_guard;
