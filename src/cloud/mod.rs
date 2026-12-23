@@ -1,7 +1,21 @@
 /// 统一 MD5 小写 hex（云盘账号 ID/签名等共用；输入按 UTF-8 字节）。
-pub(crate) fn md5_hex(input: &str) -> String {
+pub fn md5_hex(input: &str) -> String {
     format!("{:x}", md5::compute(input.as_bytes()))
 }
+
+/// 统一 SHA-1 小写 hex（云盘 139 密码摘要等共用；输入按 UTF-8 字节）。
+#[cfg(feature = "full")]
+pub fn sha1_hex(input: &str) -> String {
+    use sha1::{Digest, Sha1};
+    hex::encode(Sha1::digest(input.as_bytes()))
+}
+
+/// 生成 UUID v4（小写带连字符，桌面云盘设备指纹等使用）。
+#[cfg(feature = "full")]
+pub fn uuid_v4() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
 
 // 网盘业务实现（十盘：夸克/UC/阿里/百度/天翼/微云/蓝奏/移动139/123盘/PikPak/迅雷）。
 //

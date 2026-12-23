@@ -71,6 +71,31 @@ pub fn filter_cached_audio<'a>(
         .collect()
 }
 
+/// JSON 版本 filterCachedAudio：兼容桌面 CloudFile JSON（id/name/isDir 或 is_dir）；
+/// 保留原始对象字段，过滤规则完全复用 [is_cloud_audio_name]。
+pub fn filter_cached_audio_json(files_json: &str, keyword: &str) -> Result<String, crate::error::CoreError> {
+    let files: Vec<serde_json::Value> = serde_json::from_str(files_json)
+        .map_err(|e| format!("scoped_query files_json 解析失败: {e}"))?;
+    let kw = keyword.trim().to_lowercase();
+    if kw.is_empty() {
+        return Ok("[]".to_string());
+    }
+    let mut out = Vec::new();
+    for file in files {
+        let Some(obj) = file.as_object() else { continue };
+        let is_dir = obj
+            .get("isDir")
+            .or_else(|| obj.get("is_dir"))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let name = obj.get("name").and_then(serde_json::Value::as_str).unwrap_or("");
+        if !is_dir && is_cloud_audio_name(name) && name.to_lowercase().contains(&kw) {
+            out.push(file);
+        }
+    }
+    serde_json::to_string(&out).map_err(|e| format!("scoped_query 序列化失败: {e}").into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
