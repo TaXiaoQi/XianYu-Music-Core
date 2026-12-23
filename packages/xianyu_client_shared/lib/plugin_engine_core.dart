@@ -269,6 +269,91 @@ class PluginEngineCircuit {
   }
 }
 
+// ==================== LX 请求编排 ====================
+
+/// LX 协议单次请求编排：启用/加载检查 → 确定性/能力失败短路 →
+/// 调沙箱 request → 成功解禁 / 失败记账 → 歌词不支持/歌曲级错误分流。
+/// 两端差异（ensureLoaded、call、歌曲级错误规则、日志）由调用方注入。
+Future<dynamic> runPluginLxRequest({
+  required PluginSource source,
+  required String action,
+  required Map<String, dynamic> data,
+  required int timeoutMs,
+  required PluginEngineCircuit circuit,
+  required Future<Map<String, dynamic>?> Function() ensureLoaded,
+  required Future<dynamic> Function(
+    String pluginId,
+    String method,
+    List<dynamic> args, {
+    int timeoutMs,
+  })
+  call,
+  required bool Function(String message) isSongLevelError,
+}) async {
+  if (!source.enabled) return null;
+  final info = await ensureLoaded();
+  if (info == null) {
+    sharedLogWarn(
+      'plugin',
+      '[lxRequest] ${source.name}/$action 跳过：插件未加载或未启用',
+    );
+    return null;
+  }
+  final platformKey = (data['source'] ?? '').toString();
+  final qualityKey = (data['type'] ?? '').toString();
+  // 确定性失败负缓存短路（仅 musicUrl：歌词/封面与音质阶梯无关）
+  if (action == 'musicUrl' &&
+      (circuit.isDeterministicBanned(source.id) ||
+          circuit.isCapabilityBanned(source.id, platformKey, qualityKey))) {
+    sharedLogDebug(
+      'plugin',
+      '[lxRequest] ${source.name}/$action 短路：失败冷却中 '
+          '($platformKey/$qualityKey)',
+    );
+    return null;
+  }
+  try {
+    final response = await call(source.id, 'request', [
+      {
+        'source': data['source'],
+        'action': action,
+        'info': {
+          'type': data['type'],
+          'quality': data['type'],
+          'musicInfo': data['musicInfo'],
+        },
+      },
+    ], timeoutMs: timeoutMs);
+    // 请求成功说明插件实例存活且链路可用：解除插件级确定性失败冷却
+    circuit.clearDeterministicBan(source.id);
+    sharedLogDebug(
+      'plugin',
+      '[lxRequest] ${source.name}/$action source=${data['source']} '
+          'type=${data['type']} 完成',
+    );
+    return response;
+  } catch (e) {
+    final msg = e is PluginEngineException ? e.message : e.toString();
+    sharedLogWarn('plugin', '[lxRequest] ${source.name}/$action 失败: $msg');
+    // 失败记账（仅 musicUrl）：命中确定性/能力型特征才生效
+    if (action == 'musicUrl') {
+      circuit.markDeterministicFailure(source.id, msg);
+      circuit.markCapabilityFailure(source.id, platformKey, qualityKey, msg);
+    }
+    if (action == 'lyric' &&
+        RegExp(
+          r'action\s+not\s+support|not\s+support',
+          caseSensitive: false,
+        ).hasMatch(msg)) {
+      return null;
+    }
+    if (action == 'musicUrl' && isSongLevelError(msg)) {
+      throw LxSongLevelError(msg);
+    }
+    return null;
+  }
+}
+
 // ==================== 脚本格式检测 / 头解析 ====================
 
 /// 服务端下发的 lx 识别规则条目。
