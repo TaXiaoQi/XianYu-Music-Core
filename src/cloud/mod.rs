@@ -24,6 +24,8 @@ pub mod ecloud189;
 pub mod http;
 pub mod lanzou;
 #[cfg(feature = "full")]
+pub mod login; // 网盘登录状态机单点（桌面 TS providers 登录逻辑收敛到 Core）
+#[cfg(feature = "full")]
 pub mod mobile139;
 #[cfg(feature = "full")]
 pub mod pan123;
@@ -47,18 +49,22 @@ use types::CloudReq;
 /// 十盘业务中心分发：按 provider 路由，返回 {"result": ..., "rotated_cred": ...}。
 #[cfg(feature = "full")]
 pub async fn dispatch(req: types::CloudReq) -> Result<serde_json::Value, (i32, String)> {
-    let outcome: Result<types::CloudOut, (i32, String)> = match req.provider.as_str() {
-        "quark" | "uc" => quark_uc::dispatch(&req).await,
-        "aliyun" => aliyun::dispatch(&req).await,
-        "baidu" => baidu::dispatch(&req).await,
-        "ecloud189" => ecloud189::dispatch(&req).await,
-        "lanzou" => lanzou::dispatch(&req).await,
-        "mobile139" => mobile139::dispatch(&req).await,
-        "pan123" => pan123::dispatch(&req).await,
-        "pikpak" => pikpak::dispatch(&req).await,
-        "thunder" => thunder::dispatch(&req).await,
-        "weiyun" => weiyun::dispatch(&req).await,
-        _ => Err((404, format!("未知网盘: {}", req.provider))),
+    let outcome: Result<types::CloudOut, (i32, String)> = if login::is_login_op(&req.op) {
+        login::dispatch(&req).await
+    } else {
+        match req.provider.as_str() {
+            "quark" | "uc" => quark_uc::dispatch(&req).await,
+            "aliyun" => aliyun::dispatch(&req).await,
+            "baidu" => baidu::dispatch(&req).await,
+            "ecloud189" => ecloud189::dispatch(&req).await,
+            "lanzou" => lanzou::dispatch(&req).await,
+            "mobile139" => mobile139::dispatch(&req).await,
+            "pan123" => pan123::dispatch(&req).await,
+            "pikpak" => pikpak::dispatch(&req).await,
+            "thunder" => thunder::dispatch(&req).await,
+            "weiyun" => weiyun::dispatch(&req).await,
+            _ => Err((404, format!("未知网盘: {}", req.provider))),
+        }
     };
     match outcome {
         Ok(types::CloudOut {

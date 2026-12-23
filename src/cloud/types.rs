@@ -30,7 +30,9 @@ fn int_of(v: &Value, key: &str) -> i64 {
         .unwrap_or(0)
 }
 
-/// 允许代理的操作（登录类操作留在客户端，不后端化）。
+/// 允许代理的操作。
+/// 业务 op 与登录状态机 op 共用白名单：登录 op 见 `cloud::login::LOGIN_OPS`
+/// （login_with_fields / complete_login / submit_sms_code / resend_device_sms / send_login_sms）。
 /// `file_get`：桌面端 aliyun 的文件详情查询（自桌面副本收敛进白名单）。
 pub const OPS: &[&str] = &[
     "validate",
@@ -41,6 +43,12 @@ pub const OPS: &[&str] = &[
     "direct_link",
     "share_direct_link",
     "file_get",
+    // 登录状态机（Core cloud::login）
+    "login_with_fields",
+    "complete_login",
+    "submit_sms_code",
+    "resend_device_sms",
+    "send_login_sms",
 ];
 
 pub struct CloudReq {
