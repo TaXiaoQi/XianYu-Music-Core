@@ -8,9 +8,11 @@ use std::sync::{Mutex, OnceLock};
 
 use serde_json::{json, Value};
 
-use super::http;
-use super::types::{direct_link_json, list_result_json, share_parse_json, CloudOut, CloudReq};
-use super::{biz_err, pre_parse_share, require_cred};
+use super::super::http;
+use super::super::types::{
+    direct_link_json, list_result_json, share_parse_json, CloudOut, CloudReq,
+};
+use super::super::{biz_err, pre_parse_share, require_cred};
 
 const CLIENT_ID: &str = "25dzX3vbYqktVxyX";
 
@@ -228,7 +230,7 @@ fn files_from_items(items: &Value) -> Vec<Value> {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
-            out.push(super::types::file_json(
+            out.push(super::super::types::file_json(
                 &id,
                 &name,
                 is_dir,
@@ -350,7 +352,7 @@ fn file_from_share_item(e: &Value) -> Value {
         .unwrap_or("");
     let is_dir = e.get("type").and_then(Value::as_str) == Some("folder");
     let size = e.get("size").and_then(Value::as_i64).unwrap_or(0);
-    super::types::file_json(id, name, is_dir, size, None, None, None)
+    super::super::types::file_json(id, name, is_dir, size, None, None, None)
 }
 
 async fn parse_share(req: &CloudReq) -> Result<CloudOut, (i32, String)> {
@@ -490,7 +492,7 @@ async fn transfer_share(req: &CloudReq) -> Result<CloudOut, (i32, String)> {
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .unwrap_or(file_id);
-        out.push(super::types::file_json(
+        out.push(super::super::types::file_json(
             new_id,
             f.get("name").and_then(Value::as_str).unwrap_or(""),
             f.get("isDir").and_then(Value::as_bool).unwrap_or(false),

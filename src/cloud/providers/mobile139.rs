@@ -1,4 +1,4 @@
-use super::md5_hex;
+use super::super::md5_hex;
 
 use crate::error::CoreError;
 // 移动云盘（139）业务代理（hcy 新版签名协议）。
@@ -32,11 +32,11 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use serde_json::{json, Value};
 
-use super::http::{self, Body, Outbound};
-use super::types::{
+use super::super::http::{self, Body, Outbound};
+use super::super::types::{
     direct_link_json, file_json, list_result_json, share_parse_json, CloudOut, CloudReq,
 };
-use super::{biz_err, pre_parse_share, require_cred};
+use super::super::{biz_err, pre_parse_share, require_cred};
 
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 /// hcy 个人盘网关（file/list、file/getDownloadUrl）。

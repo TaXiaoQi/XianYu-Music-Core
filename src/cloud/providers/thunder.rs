@@ -1,4 +1,4 @@
-use super::md5_hex;
+use super::super::md5_hex;
 
 // 迅雷云盘代理（网页版 pan.xunlei.com 通道）。
 //
@@ -21,11 +21,11 @@ use super::md5_hex;
 
 use serde_json::{json, Value};
 
-use super::http;
-use super::types::{
+use super::super::http;
+use super::super::types::{
     direct_link_json, file_json, list_result_json, share_parse_json, CloudOut, CloudReq,
 };
-use super::{biz_err, pre_parse_share, require_cred};
+use super::super::{biz_err, pre_parse_share, require_cred};
 
 const API: &str = "https://api-pan.xunlei.com/drive/v1";
 const XLUSER: &str = "https://xluser-ssl.xunlei.com/v1";

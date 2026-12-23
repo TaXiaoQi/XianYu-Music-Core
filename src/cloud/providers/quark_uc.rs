@@ -5,9 +5,11 @@
 
 use serde_json::{json, Value};
 
-use super::http;
-use super::types::{direct_link_json, list_result_json, share_parse_json, CloudOut, CloudReq};
-use super::{biz_err, pre_parse_share, require_cred};
+use super::super::http;
+use super::super::types::{
+    direct_link_json, list_result_json, share_parse_json, CloudOut, CloudReq,
+};
+use super::super::{biz_err, pre_parse_share, require_cred};
 
 struct Brand {
     api_host: &'static str,
@@ -213,7 +215,7 @@ fn share_files_from_list(list: &Value) -> Vec<Value> {
                 .get("fid_token")
                 .and_then(Value::as_str)
                 .map(str::to_string);
-            out.push(super::types::file_json(
+            out.push(super::super::types::file_json(
                 id,
                 &name,
                 is_dir,
@@ -291,7 +293,7 @@ async fn list_dir(req: &CloudReq) -> Result<CloudOut, (i32, String)> {
                 .get("fid_token")
                 .and_then(Value::as_str)
                 .map(str::to_string);
-            files.push(super::types::file_json(
+            files.push(super::super::types::file_json(
                 id,
                 &name,
                 is_dir,
@@ -343,7 +345,7 @@ fn file_from_search_item(e: &Value) -> Value {
         .get("fid_token")
         .and_then(Value::as_str)
         .map(str::to_string);
-    super::types::file_json(id, &name, is_dir, size, Some(pdir), None, token.as_deref())
+    super::super::types::file_json(id, &name, is_dir, size, Some(pdir), None, token.as_deref())
 }
 
 /// 文件搜索：keyword 必填，cursor 为页码（与 list_dir 同风格），

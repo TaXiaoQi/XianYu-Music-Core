@@ -16,7 +16,6 @@ pub fn uuid_v4() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
-
 // 网盘业务实现（十盘：夸克/UC/阿里/百度/天翼/微云/蓝奏/移动139/123盘/PikPak/迅雷）。
 //
 // Dart 经 flutter_rust_bridge 的 api::cloud_proxy 调用本模块：请求 JSON 携带
@@ -27,39 +26,26 @@ pub fn uuid_v4() -> String {
 // 不会出现在任何输出里。
 
 #[cfg(feature = "full")]
-pub mod aliyun;
-#[cfg(feature = "full")]
 pub mod auth_crypto;
-#[cfg(feature = "full")]
-pub mod baidu;
 #[cfg(feature = "full")]
 pub mod cloud_filename;
 #[cfg(feature = "full")]
 pub mod cloud_meta;
 #[cfg(feature = "full")]
 pub mod creds_ledger; // 网盘凭据账本单点（Desktop cloudCredentialsStore / Mobile cloud_credentials_store 收敛）
-#[cfg(feature = "full")]
-pub mod ecloud189;
 pub mod http;
-pub mod lanzou;
 #[cfg(feature = "full")]
 pub mod login; // 网盘登录状态机单点（桌面 TS providers 登录逻辑收敛到 Core）
-#[cfg(feature = "full")]
-pub mod mobile139;
-#[cfg(feature = "full")]
-pub mod pan123;
 pub mod parser;
+pub mod providers; // 各网盘业务实现子模块（每盘一个文件）
+pub use providers::lanzou;
 #[cfg(feature = "full")]
-pub mod pikpak;
-#[cfg(feature = "full")]
-pub mod quark_uc;
+pub use providers::{
+    aliyun, baidu, ecloud189, mobile139, pan123, pikpak, quark_uc, thunder, weiyun,
+};
 #[cfg(feature = "full")]
 pub mod scoped_query; // 网盘缓存/范围搜索本地关键词过滤单点（对齐两端 filterCachedAudio）
-#[cfg(feature = "full")]
-pub mod thunder;
 pub mod types;
-#[cfg(feature = "full")]
-pub mod weiyun;
 
 use serde_json::Value;
 

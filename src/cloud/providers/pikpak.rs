@@ -1,5 +1,5 @@
 #[cfg(test)]
-use super::md5_hex;
+use super::super::md5_hex;
 
 // PikPak 代理（移植自移动端 providers/pikpak_provider.dart）。
 //
@@ -19,11 +19,11 @@ use super::md5_hex;
 
 use serde_json::{json, Value};
 
-use super::http;
-use super::types::{
+use super::super::http;
+use super::super::types::{
     direct_link_json, file_json, list_result_json, share_parse_json, CloudOut, CloudReq,
 };
-use super::{biz_err, pre_parse_share, require_cred};
+use super::super::{biz_err, pre_parse_share, require_cred};
 
 const UA: &str = "ANDROID-com.pikcloud.pikpak/1.47.1";
 const CLIENT_ID: &str = "YNxT9w7GMdWvEOKa";
