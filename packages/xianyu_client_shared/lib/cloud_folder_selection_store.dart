@@ -224,6 +224,16 @@ class CloudFolderSelectionStore {
     return map.map((k, v) => MapEntry(k, List<String>.of(v)));
   }
 
+  /// 主动退出登录：清空本机缓存与落盘（不触发上传）。
+  Future<void> clearLocal() async {
+    _cache = {};
+    try {
+      await SecureStore.delete(_kFolderSelKey);
+    } catch (e) {
+      sharedLogWarn('cloud', '网盘已选文件夹清除失败: $e');
+    }
+  }
+
   /// 合并云端目录选择（并集去重，不动本地已有条目）。
   /// 返回是否发生变化。旧格式同步串（无时间戳）回退用。
   /// 注意：空串路径是合法条目（id 型盘如迅雷/PikPak 根目录 id 为空串）。
