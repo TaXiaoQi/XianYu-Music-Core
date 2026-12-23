@@ -44,53 +44,282 @@ items_after_test_module = "allow"
 
 [features]
 default = ["full"]
-# `full` 供客户端与 Source-Server 使用；服务端（Server）可用
-# `default-features = false` 仅编译纯契约子集（cloud::parser/lanzou、
-# fallback_verify、mf_script、music::recommend/sync_song_hash、
-# plugins::error_patterns/format_rules、version 等）。
-full = [
-    "dep:sha1",
-    "dep:hex",
-    "dep:urlencoding",
-    "dep:bytes",
-    "dep:rustfft",
-    "dep:base64",
-    "dep:rusqlite",
-    "dep:encoding_rs",
-    "dep:thiserror",
-    "dep:id3",
-    "dep:lofty",
-    "dep:flate2",
-    "dep:aes",
-    "dep:ring",
-    "dep:cbc",
-    "dep:sha2",
-    "dep:tempfile",
-    "dep:hmac",
-    "dep:num-bigint",
-    "dep:quick-xml",
-    "dep:rayon",
-    "dep:walkdir",
-    "dep:symphonia",
-    "dep:uuid",
-    "dep:image",
-    "dep:getrandom",
-    "dep:url",
-    "dep:axum",
-    "dep:tokio-util",
-    "dep:socket2",
+
+# 契约基础：不启用任何 feature（`default-features = false`）即服务端纯契约子集
+# （error/http/security/cloud parser+lanzou/fallback_verify/mf_script/
+# music::recommend|match_norm|sync_song_hash、plugins::error_patterns|format_rules、
+# version 等）。`contract` 仅为显式标记，空列表。
+contract = []
+
+# ===================== 能力轴（可组合、只向下依赖） =====================
+# 音频底层编解码（QMC2 解密 / DSD 探测）
+audio_codec = ["dep:base64", "dep:symphonia"]
+# 音频格式转换（WAV/FLAC/MP3 纯 Rust）
+audio_convert = [
     "dep:ape-decoder",
+    "dep:lofty",
+    "dep:rubato",
+    "dep:symphonia",
     "dep:wavicle",
     "dep:flacenc",
     "dep:rusty_mp3",
-    "dep:unicode-normalization",
-    "dep:fast2s",
-    "dep:rubato",
-    "dep:xy-plugin-host",
-    "dep:libc",
-    "dep:cpal",
+]
+# 网盘（十盘 provider / 登录状态机 / 凭据账本 / 分享解析增强）
+cloud_drive = [
+    "dep:aes",
+    "dep:base64",
+    "dep:getrandom",
+    "dep:hex",
+    "dep:num-bigint",
+    "dep:sha1",
+    "dep:url",
+    "dep:urlencoding",
+    "dep:uuid",
+]
+# 客户端通用小能力：自定义字体 / 排行榜 / 蓝牙帧协议 / 重新绑定匹配 /
+# 账号校验 / 设置同步 / 自动同步触发面
+client_extras = [
+    "s2t",
+    "dep:base64",
+    "dep:uuid",
+]
+# 简体→繁体转换算法（无外部依赖）
+s2t = []
+# 桌面远控通道协议/加密
+control_channel = [
+    "dep:aes",
+    "dep:base64",
+    "dep:getrandom",
+    "dep:hex",
+    "dep:hmac",
+    "dep:ring",
+    "dep:sha2",
+]
+# SQLite（供 database / remote / music / player / statistics / toolbox 共用）
+sqlite = ["dep:rusqlite"]
+# 文本编码修复（Latin-1 / GBK 乱码自愈）
+text_encoding = ["dep:encoding_rs"]
+# SQLite 迁移 / schema / 数据重置
+database = ["sqlite", "text_encoding", "dep:tempfile"]
+# DLNA 双向投屏（SSDP / HTTP / DMR）
+dlna = [
+    "dep:axum",
+    "dep:socket2",
+    "dep:tokio-util",
+    "dep:uuid",
+]
+# 文件名元数据解析
+filename_meta = []
+# 平台签名 / 加密算法
+host_crypto = [
+    "dep:aes",
+    "dep:base64",
+    "dep:cbc",
+    "dep:getrandom",
+    "dep:hex",
+    "dep:num-bigint",
+    "dep:sha1",
+    "dep:sha2",
+]
+# 音乐域纯函数/共享底座（类型、工具、歌词解码、HTTP 文本、封面 URL、音质映射等）
+music_base = [
+    "dep:base64",
+    "dep:encoding_rs",
+    "dep:url",
+    "dep:urlencoding",
     "dep:windows-sys",
 ]
+# 本地音频标签读写（供曲库/歌词/播放器复用）
+music_tags = [
+    "audio_codec",
+    "music_base",
+    "text_encoding",
+    "dep:encoding_rs",
+    "dep:id3",
+    "dep:lofty",
+    "dep:sha2",
+    "dep:tempfile",
+]
+# 本地曲库：扫描 / 标签 / 封面 / 回收站 / 云盘元数据 / 远端库扫描
+music_library = [
+    "audio_codec",
+    "filename_meta",
+    "music_base",
+    "music_tags",
+    "remote",
+    "sqlite",
+    "dep:fast2s",
+    "dep:hex",
+    "dep:image",
+    "dep:lofty",
+    "dep:rayon",
+    "dep:sha2",
+    "dep:tempfile",
+    "dep:thiserror",
+    "dep:unicode-normalization",
+    "dep:uuid",
+    "dep:walkdir",
+]
+# 歌词：解析 / 编码解码 / 抓取
+music_lyrics = [
+    "music_base",
+    "music_tags",
+    "remote",
+    "sqlite",
+    "dep:aes",
+    "dep:base64",
+    "dep:encoding_rs",
+    "dep:flate2",
+    "dep:lofty",
+    "dep:urlencoding",
+]
+# 在线音源：LX 搜索 / 榜单 / 歌单导入 / 直链解析
+music_online = [
+    "host_crypto",
+    "music_base",
+    "dep:base64",
+    "dep:hex",
+    "dep:hmac",
+    "dep:sha1",
+    "dep:sha2",
+    "dep:urlencoding",
+    "dep:uuid",
+]
+# 播放管线（解码 / 输出 / 音效 / 缓存）
+player = [
+    "audio_codec",
+    "database",
+    "music_base",
+    "music_tags",
+    "remote",
+    "sqlite",
+    "dep:aes",
+    "dep:ape-decoder",
+    "dep:base64",
+    "dep:bytes",
+    "dep:cpal",
+    "dep:hex",
+    "dep:libc",
+    "dep:lofty",
+    "dep:rubato",
+    "dep:rustfft",
+    "dep:sha2",
+    "dep:symphonia",
+    "dep:wavicle",
+]
+# 插件运行时（QuickJS 宿主 + 插件编排/失败账本/更新守卫）
+plugin_runtime = [
+    "music_base",
+    "dep:base64",
+    "dep:hex",
+    "dep:image",
+    "dep:sha2",
+    "dep:uuid",
+    "dep:xy-plugin-host",
+]
+# 听歌识曲
+recognize = []
+# WebDAV / 远端曲库存储（缓存 / 仓库 / 扫描辅助）
+remote = [
+    "sqlite",
+    "dep:encoding_rs",
+    "dep:hex",
+    "dep:quick-xml",
+    "dep:sha2",
+    "dep:urlencoding",
+    "dep:uuid",
+]
+# 设置键值存储
+settings_store = ["database"]
+# 听歌统计
+statistics = ["database", "music_base", "sqlite"]
+# 工具：下载 / 重命名 / QMC 解密 / 扫描入口
+toolbox = [
+    "music_base",
+    "music_library",
+    "music_tags",
+    "player",
+    "sqlite",
+    "dep:lofty",
+    "dep:urlencoding",
+    "dep:walkdir",
+]
+
+# ===================== 预设（面向消费方） =====================
+# 通用客户端：除桌面远控通道外的全部能力（Mobile 使用）
+client = [
+    "audio_codec",
+    "audio_convert",
+    "client_extras",
+    "cloud_drive",
+    "database",
+    "dlna",
+    "filename_meta",
+    "host_crypto",
+    "music_base",
+    "music_library",
+    "music_lyrics",
+    "music_online",
+    "player",
+    "plugin_runtime",
+    "recognize",
+    "remote",
+    "settings_store",
+    "sqlite",
+    "statistics",
+    "text_encoding",
+    "toolbox",
+]
+# 全量：客户端 + 桌面远控通道（Desktop 默认 / 测试基线）
+full = ["client", "control_channel"]
+# 商店干净版：无在线音源、无插件运行时（仅本地/云盘）
+store = [
+    "audio_codec",
+    "audio_convert",
+    "client_extras",
+    "cloud_drive",
+    "control_channel",
+    "database",
+    "dlna",
+    "filename_meta",
+    "host_crypto",
+    "music_base",
+    "music_library",
+    "music_lyrics",
+    "player",
+    "recognize",
+    "remote",
+    "settings_store",
+    "sqlite",
+    "statistics",
+    "text_encoding",
+    "toolbox",
+]
+# 手表：无转码/无远控/无客户端杂项
+watch = [
+    "audio_codec",
+    "cloud_drive",
+    "database",
+    "dlna",
+    "filename_meta",
+    "host_crypto",
+    "music_base",
+    "music_library",
+    "music_lyrics",
+    "music_online",
+    "player",
+    "plugin_runtime",
+    "recognize",
+    "remote",
+    "s2t",
+    "settings_store",
+    "sqlite",
+    "statistics",
+    "text_encoding",
+    "toolbox",
+]
+# 在线音源解析服务（Source-Server）：无播放器/数据库/曲库/插件运行时
+source_server = ["cloud_drive", "host_crypto", "music_online", "recognize"]
 
 [package]
 name = "xianyu_core"
@@ -184,6 +413,35 @@ windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem"], optio
 
 [dev-dependencies]
 symphonia = { version = "0.5.5", default-features = false, features = ["flac"] }
+# 单元测试（fallback_verify）需要 hex 编码；契约子集不应为测试拉入运行时依赖。
+hex = "0.4"
+
+# 集成测试 / 示例依赖具体能力，声明 required-features 让裁剪预设下
+# `cargo check --all-targets` 与契约子集检查保持可用。
+[[test]]
+name = "creds_localfirst_fixtures"
+path = "tests/creds_localfirst_fixtures.rs"
+required-features = ["client"]
+
+[[test]]
+name = "decision_fixtures"
+path = "tests/decision_fixtures.rs"
+required-features = ["client"]
+
+[[test]]
+name = "core_fixtures"
+path = "tests/core_fixtures/main.rs"
+required-features = ["client"]
+
+[[test]]
+name = "lyrics_contract"
+path = "tests/lyrics_contract/main.rs"
+required-features = ["music_lyrics"]
+
+[[example]]
+name = "cover_smoke"
+path = "examples/cover_smoke.rs"
+required-features = ["client"]
 
 [profile.dev]
 # 与桌面端保持一致：DSP/FFT 热路径在 opt-level=0 下较慢

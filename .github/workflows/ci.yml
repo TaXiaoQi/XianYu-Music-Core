@@ -19,6 +19,49 @@ jobs:
       - name: Test
         run: cargo test --workspace
 
+  feature-presets:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [contract, source_server, watch, store, client, full]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - name: Check preset (${{ matrix.preset }})
+        run: cargo check -p xianyu_core --no-default-features --features ${{ matrix.preset }} --all-targets
+      - name: Verify dependency closure (${{ matrix.preset }})
+        shell: bash
+        env:
+          PRESET: ${{ matrix.preset }}
+        run: |
+          set -euo pipefail
+          tree="$(cargo tree -p xianyu_core --no-default-features --features "$PRESET" -e features --prefix none)"
+          has() { grep -qE "^$1 v" <<<"$tree"; }
+          lacks() { ! has "$1"; }
+          assert_has() { has "$1" || { echo "[$PRESET] 缺少预期依赖：$1"; exit 1; }; }
+          assert_lacks() { lacks "$1" || { echo "[$PRESET] 不应带入依赖：$1"; exit 1; }; }
+          case "$PRESET" in
+            contract)
+              for c in rusqlite lofty symphonia xy-plugin-host axum flacenc; do assert_lacks "$c"; done
+              ;;
+            source_server)
+              for c in rusqlite lofty symphonia xy-plugin-host axum flacenc quick-xml fast2s; do assert_lacks "$c"; done
+              for c in aes cbc base64 sha2; do assert_has "$c"; done
+              ;;
+            watch)
+              for c in flacenc rusty_mp3; do assert_lacks "$c"; done
+              for c in rusqlite lofty symphonia xy-plugin-host axum; do assert_has "$c"; done
+              ;;
+            store)
+              for c in xy-plugin-host; do assert_lacks "$c"; done
+              for c in rusqlite flacenc axum; do assert_has "$c"; done
+              ;;
+            client|full)
+              for c in rusqlite lofty symphonia xy-plugin-host flacenc axum; do assert_has "$c"; done
+              ;;
+          esac
+
   android-check:
     runs-on: ubuntu-latest
     steps:

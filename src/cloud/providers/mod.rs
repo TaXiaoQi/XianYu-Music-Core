@@ -3,22 +3,22 @@
 //! 子模块同时承载该盘的业务 op 与分享辅助；登录状态机统一位于
 //! `cloud::login` 下按盘同名的子模块。
 
-#[cfg(feature = "full")]
+#[cfg(feature = "cloud_drive")]
 pub mod aliyun;
-#[cfg(feature = "full")]
+#[cfg(feature = "cloud_drive")]
 pub mod baidu;
-#[cfg(feature = "full")]
+#[cfg(feature = "cloud_drive")]
 pub mod ecloud189;
 pub mod lanzou;
-#[cfg(feature = "full")]
+#[cfg(feature = "cloud_drive")]
 pub mod mobile139;
-#[cfg(feature = "full")]
+#[cfg(feature = "cloud_drive")]
 pub mod pan123;
-#[cfg(feature = "full")]
+#[cfg(feature = "cloud_drive")]
 pub mod pikpak;
-#[cfg(feature = "full")]
+#[cfg(feature = "cloud_drive")]
 pub mod quark_uc;
-#[cfg(feature = "full")]
+#[cfg(feature = "cloud_drive")]
 pub mod thunder;
-#[cfg(feature = "full")]
+#[cfg(feature = "cloud_drive")]
 pub mod weiyun;

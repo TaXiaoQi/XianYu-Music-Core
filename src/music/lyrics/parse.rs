@@ -356,7 +356,7 @@ pub fn preprocess_lyrics_text(raw: &str) -> String {
         .replace("\r\n", "\n")
         .replace('\r', "\n");
 
-    normalized = crate::music::lyric_fetcher::decode_html_entities(&normalized);
+    normalized = crate::music::http_text::decode_html_entities(&normalized);
 
     // 部分来源（如 JSON 内嵌歌词）会把多行用字面量 \n 拼在单行里，还原为真实换行。
     normalized = normalized.replace("\\n", "\n");

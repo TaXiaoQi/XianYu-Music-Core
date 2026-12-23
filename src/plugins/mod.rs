@@ -5,18 +5,18 @@
 //! LX 直链解析由 Dart 编排层直接驱动插件引擎（对齐桌面端架构）。
 
 pub mod error_patterns;
-#[cfg(feature = "full")]
+#[cfg(feature = "plugin_runtime")]
 pub mod failure_ledger;
 pub mod format_rules;
-#[cfg(feature = "full")]
+#[cfg(feature = "plugin_runtime")]
 mod full;
-#[cfg(feature = "full")]
+#[cfg(feature = "plugin_runtime")]
 pub mod resolve_plan;
-#[cfg(feature = "full")]
+#[cfg(feature = "plugin_runtime")]
 pub mod runtime_rules;
-#[cfg(feature = "full")]
+#[cfg(feature = "plugin_runtime")]
 pub mod sync_fingerprint;
-#[cfg(feature = "full")]
+#[cfg(feature = "plugin_runtime")]
 pub mod update_guard;
-#[cfg(feature = "full")]
+#[cfg(feature = "plugin_runtime")]
 pub use full::*;

@@ -1,8 +1,8 @@
 //! 歌词持久化 I/O：sidecar LRC 读写、嵌入式标签写入、远程（WebDAV）歌词读取。
 
 use super::build_structured_lyrics_payload;
-use super::codec::decode_lyrics_file_bytes;
 use crate::error::CoreError;
+use crate::music::lyrics_codec::decode_lyrics_file_bytes;
 use crate::music::tags::{
     extract_embedded_lyrics, extract_embedded_lyrics_match, read_tagged_file_from_path,
 };

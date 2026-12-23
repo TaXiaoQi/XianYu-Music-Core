@@ -291,7 +291,7 @@ impl From<serde_json::Error> for CommandError {
     }
 }
 
-#[cfg(feature = "full")]
+#[cfg(feature = "sqlite")]
 impl From<rusqlite::Error> for CommandError {
     fn from(err: rusqlite::Error) -> Self {
         Self::internal(format!("数据库操作失败：{err}"))
@@ -382,7 +382,7 @@ mod tests {
             CommandError::from(json_err).code,
             ErrorCode::InvalidArgument
         );
-        #[cfg(feature = "full")]
+        #[cfg(feature = "sqlite")]
         {
             let db_err = rusqlite::Error::InvalidColumnName("x".into());
             assert_eq!(CommandError::from(db_err).code, ErrorCode::Internal);

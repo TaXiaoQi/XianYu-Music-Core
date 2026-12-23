@@ -66,7 +66,7 @@ pub fn decode_http_body(body_bytes: &[u8], content_type: Option<&str>) -> String
             return text;
         }
     }
-    crate::music::lyrics::decode_lyrics_file_bytes(body_bytes)
+    crate::music::lyrics_codec::decode_lyrics_file_bytes(body_bytes)
 }
 
 pub async fn http_fetch_text(
@@ -130,4 +130,47 @@ pub async fn http_fetch_binary(
     body: Option<&str>,
 ) -> Result<HttpResponse, CoreError> {
     http_fetch_text(url, method, headers, body).await
+}
+
+// ==================== Utility ====================
+
+/// 通用 HTML 实体解码（自桌面端 common.rs 收敛下沉）：支持 #x 十六进制、
+/// # 十进制与 amp/lt/gt/quot/apos/nbsp 命名实体；未知实体原样保留。
+pub fn decode_html_entities(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'&' {
+            if let Some(end) = s[i..].find(';') {
+                let entity = &s[i + 1..i + end];
+                let decoded = if let Some(hex) = entity
+                    .strip_prefix("#x")
+                    .or_else(|| entity.strip_prefix("#X"))
+                {
+                    u32::from_str_radix(hex, 16).ok().and_then(char::from_u32)
+                } else if let Some(dec) = entity.strip_prefix('#') {
+                    dec.parse::<u32>().ok().and_then(char::from_u32)
+                } else {
+                    match entity {
+                        "amp" => Some('&'),
+                        "lt" => Some('<'),
+                        "gt" => Some('>'),
+                        "quot" => Some('"'),
+                        "apos" => Some('\''),
+                        "nbsp" => Some(' '),
+                        _ => None,
+                    }
+                };
+                if let Some(ch) = decoded {
+                    out.push(ch);
+                    i += end + 1;
+                    continue;
+                }
+            }
+        }
+        out.push(s[i..].chars().next().unwrap_or('\u{FFFD}'));
+        i += s[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+    }
+    out
 }

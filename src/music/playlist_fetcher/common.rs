@@ -89,7 +89,7 @@ impl PlaylistImportResult {
 
 /// 对齐 TS decodeName：HTML 实体解码（复用歌词域实现）
 pub fn decode_name(s: &str) -> String {
-    crate::music::lyric_fetcher::decode_html_entities(s)
+    crate::music::http_text::decode_html_entities(s)
 }
 
 /// 对齐 TS formatSingerName：数组取 name 键解码后以「、」拼接；非数组按字符串解码
@@ -226,7 +226,7 @@ pub async fn http_fetch_json(
         .iter()
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
-    let resp = crate::music::lyric_fetcher::http_fetch_text(
+    let resp = crate::music::http_text::http_fetch_text(
         url,
         method,
         &header_refs,

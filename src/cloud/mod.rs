@@ -4,14 +4,14 @@ pub fn md5_hex(input: &str) -> String {
 }
 
 /// 统一 SHA-1 小写 hex（云盘 139 密码摘要等共用；输入按 UTF-8 字节）。
-#[cfg(feature = "full")]
+#[cfg(feature = "cloud_drive")]
 pub fn sha1_hex(input: &str) -> String {
     use sha1::{Digest, Sha1};
     hex::encode(Sha1::digest(input.as_bytes()))
 }
 
 /// 生成 UUID v4（小写带连字符，桌面云盘设备指纹等使用）。
-#[cfg(feature = "full")]
+#[cfg(feature = "cloud_drive")]
 pub fn uuid_v4() -> String {
     uuid::Uuid::new_v4().to_string()
 }
@@ -25,23 +25,23 @@ pub fn uuid_v4() -> String {
 // 日志脱敏约定：本模块不引 tracing、不输出任何日志，cred / token / cookie
 // 不会出现在任何输出里。
 
-#[cfg(feature = "full")]
+#[cfg(feature = "cloud_drive")]
 pub mod auth_crypto;
-#[cfg(feature = "full")]
+#[cfg(feature = "cloud_drive")]
 pub mod cloud_filename;
-#[cfg(feature = "full")]
+#[cfg(feature = "cloud_drive")]
 pub mod creds_ledger; // 网盘凭据账本单点（Desktop cloudCredentialsStore / Mobile cloud_credentials_store 收敛）
 pub use crate::http; // 兼容旧路径 cloud::http；实现位于底层 http 模块
-#[cfg(feature = "full")]
+#[cfg(feature = "cloud_drive")]
 pub mod login; // 网盘登录状态机单点（桌面 TS providers 登录逻辑收敛到 Core）
 pub mod parser;
 pub mod providers; // 各网盘业务实现子模块（每盘一个文件）
 pub use providers::lanzou;
-#[cfg(feature = "full")]
+#[cfg(feature = "cloud_drive")]
 pub use providers::{
     aliyun, baidu, ecloud189, mobile139, pan123, pikpak, quark_uc, thunder, weiyun,
 };
-#[cfg(feature = "full")]
+#[cfg(feature = "cloud_drive")]
 pub mod scoped_query; // 网盘缓存/范围搜索本地关键词过滤单点（对齐两端 filterCachedAudio）
 pub mod types;
 
@@ -50,7 +50,7 @@ use serde_json::Value;
 use types::CloudReq;
 
 /// 十盘业务中心分发：按 provider 路由，返回 {"result": ..., "rotated_cred": ...}。
-#[cfg(feature = "full")]
+#[cfg(feature = "cloud_drive")]
 pub async fn dispatch(req: types::CloudReq) -> Result<serde_json::Value, (i32, String)> {
     let outcome: Result<types::CloudOut, (i32, String)> = if login::is_login_op(&req.op) {
         login::dispatch(&req).await
