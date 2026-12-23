@@ -138,6 +138,26 @@ pub fn is_baka_v2_script(script: &str) -> bool {
     first.replace('\r', "") == BAKA_V2_MARKER
 }
 
+/// Baka V2（可下发自定义标记）：marker 为空时走内置精确标记；
+/// 非空时按大小写不敏感正则匹配脚本首行（与桌面端 `bakaV2Marker` 语义一致）。
+pub fn is_baka_v2_script_with_marker(script: &str, marker: &str) -> bool {
+    if marker.is_empty() {
+        return is_baka_v2_script(script);
+    }
+    let body = script.strip_prefix('\u{feff}').unwrap_or(script);
+    let first = body
+        .trim_start()
+        .split('\n')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches('\r');
+    regex::RegexBuilder::new(marker)
+        .case_insensitive(true)
+        .build()
+        .map(|rx| rx.is_match(first))
+        .unwrap_or(false)
+}
+
 /// lx 判定（内置规则；对齐 lxPluginEngineBase.ts:167-195 / plugin_engine.dart:87-113）
 pub fn is_lx_script(script: &str) -> bool {
     built_in_format_rules().is_lx(script.trim())

@@ -150,6 +150,37 @@ pub fn matches_any_pattern(msg: &str, patterns: &[String]) -> bool {
     })
 }
 
+/// 歌曲级错误（歌曲不存在/下架/版权/会员限制等）：三端默认正则表。
+pub fn song_level_error_patterns() -> &'static [&'static str] {
+    &[
+        r"歌曲不存在",
+        r"歌曲已下架",
+        r"已?下架",
+        r"版权.{0,4}(限制|保护|原因)",
+        r"需要?登录",
+        r"地区限制",
+        r"需要?\s*(VIP|会员|付费)",
+        r"VIP歌曲",
+        r"会员歌曲",
+        r"付费歌曲",
+        r"无版权",
+        r"暂无版权",
+    ]
+}
+
+/// 歌曲级错误判定：优先使用下发 patterns（非空时），否则使用内置默认表。
+pub fn is_song_level_error(message: &str, patterns: &[String]) -> bool {
+    let list: Vec<String> = if patterns.is_empty() {
+        song_level_error_patterns()
+            .iter()
+            .map(|p| (*p).to_string())
+            .collect()
+    } else {
+        patterns.to_vec()
+    };
+    matches_any_pattern(message, &list)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
