@@ -34,3 +34,5 @@ export 'media_url.dart';
 export 'scan_settings_provider.dart';
 export 'plugin_search_core.dart';
 export 'plugin_dispatch_core.dart';
+export 'plugin_engine_exceptions.dart';
+export 'baka_plugin_manager.dart';
