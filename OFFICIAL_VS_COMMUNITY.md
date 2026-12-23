@@ -41,8 +41,21 @@ $env:XY_BUILD_COMMIT = (git rev-parse --short HEAD)
 flutter build apk --release   # 或 flutter build hap / build ios
 ```
 
-> 本地开发、CI 常规测试与社区用户构建 **不要** 设置 `XY_BUILD_CHANNEL=official`，
-> 否则会把自编译客户端标记为官方构建。
+### 本地官方开发者注入（Ops 库，不入客户端仓库）
+
+官方开发者的本地构建（dev / 本地 release）从 **Ops 库**读取同样的注入值，
+无需逐条设置环境变量：
+
+- 文件位置：`XianYu-Music-Ops/deploy/.env.client`（Ops 库 `.gitignore` 的
+  `.env.*` 规则已覆盖，不会提交；模板见 `deploy/client-build.env.example`）
+- 生效范围：Desktop（`tauri dev` / `cargo build`）、Mobile / Watch（Flutter 构建钩子）
+  —— Core 的 `build.rs` 会从 Core crate 目录逐级向上定位 Ops 库
+- 优先级：进程环境变量（CI 注入）> Ops 注入文件 > 无（community 空密钥）
+- 显式覆盖：环境变量 `XY_OFFICIAL_ENV_FILE` 可指向任意 .env 文件
+- 没有 Ops 库的机器三值皆空 → community 渠道 + 空密钥，社区构建行为不变
+
+> 社区用户构建 **不要** 设置 `XY_BUILD_CHANNEL=official`，也不会有 Ops 注入文件，
+> 因此不会误标为官方构建；本地官方开发注入仅存在于官方开发者的 Ops 库。
 
 ## 3. 自部署（社区）配置
 
