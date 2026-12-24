@@ -1,7 +1,9 @@
 name: CI
 
+# push 不再自动跑（避免本地日常提交/ submodule 指针 bump 触发 Actions）：
+# 需要时在 Actions 页手动 Run workflow；PR 场景保留自动检查。
 on:
-  push:
+  workflow_dispatch:
   pull_request:
 
 jobs:
