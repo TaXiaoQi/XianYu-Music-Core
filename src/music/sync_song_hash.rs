@@ -37,7 +37,23 @@ pub fn is_valid_song_hash_format(h: &str) -> bool {
 }
 
 fn md5_hex(text: &str) -> String {
-    format!("{:x}", md5::compute(text.as_bytes()))
+    md5_hex_parts(&[text.as_bytes()])
+}
+
+const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
+
+fn md5_hex_parts(parts: &[&[u8]]) -> String {
+    let mut ctx = md5::Context::new();
+    for part in parts {
+        ctx.consume(part);
+    }
+    let digest = ctx.compute();
+    let mut out = String::with_capacity(32);
+    for b in digest.0 {
+        out.push(HEX_DIGITS[(b >> 4) as usize] as char);
+        out.push(HEX_DIGITS[(b & 0x0f) as usize] as char);
+    }
+    out
 }
 
 fn first_non_empty_str<'a>(song: &'a Value, keys: &[&str]) -> &'a str {
@@ -64,7 +80,12 @@ pub fn recompute_diff_key(song: &Value) -> Option<String> {
         return None;
     }
     let artist = song.get("artist").and_then(Value::as_str).unwrap_or("");
-    Some(md5_hex(&format!("{}|{}|local", name, artist)))
+    Some(md5_hex_parts(&[
+        name.as_bytes(),
+        b"|",
+        artist.as_bytes(),
+        b"|local",
+    ]))
 }
 
 /// 歌单同步比较键单点：优先校验客户端 song_hash，失败则回退重算。
@@ -89,7 +110,7 @@ pub fn song_diff_key(song: &Value) -> String {
     }
     recompute_diff_key(song).unwrap_or_else(|| {
         let artist = song.get("artist").and_then(Value::as_str).unwrap_or("");
-        md5_hex(&format!("|{}|local", artist))
+        md5_hex_parts(&[b"|", artist.as_bytes(), b"|local"])
     })
 }
 

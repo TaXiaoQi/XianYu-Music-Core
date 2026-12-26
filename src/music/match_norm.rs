@@ -19,14 +19,53 @@
 /// 3. 删除空白、`' ’ \` · ・ ~ ～ ! ！ ? ？ . 。 , ， 、`；
 /// 4. trim。
 pub fn strong_norm(text: &str) -> String {
-    let s = text.to_lowercase();
-    // 删除括号段（非贪婪：到第一个同层闭合符）
-    let re_bracket =
-        regex::Regex::new(r"[（(【\[][^）)】\]]*[）)】\]]").expect("内置静态正则必须可编译");
-    let s = re_bracket.replace_all(&s, "");
-    let re_punct =
-        regex::Regex::new(r"[\s'’`·・~～!！?？.。,，、]").expect("内置静态正则必须可编译");
-    re_punct.replace_all(s.trim(), "").into_owned()
+    // 等价于原「小写 → 去括号对 `[（(【\[][^）)】\]]*[）)】\]]` → 去空白与标点」三步，
+    // 但只分配一次小写串与一次输出串，单遍扫描完成（消除每次 Regex::new 编译开销）。
+    #[inline]
+    fn is_open(c: char) -> bool {
+        matches!(c, '（' | '(' | '【' | '[')
+    }
+    #[inline]
+    fn is_close(c: char) -> bool {
+        matches!(c, '）' | ')' | '】' | ']')
+    }
+    #[inline]
+    fn is_punct_or_ws(c: char) -> bool {
+        // 正则 `\s` 匹配 Unicode White_Space，与 char::is_whitespace 一致。
+        c.is_whitespace()
+            || matches!(
+                c,
+                '\'' | '’' | '`' | '·' | '・' | '~' | '～' | '!' | '！' | '?' | '？' | '.' | '。'
+                    | ',' | '，' | '、'
+            )
+    }
+
+    let lower = text.to_lowercase();
+    let mut out = String::with_capacity(lower.len());
+    let mut chars = lower.char_indices().peekable();
+    let mut close_exhausted = false;
+    while let Some((_, c)) = chars.next() {
+        if is_open(c) && !close_exhausted {
+            // 查找后续第一个闭合符：找到则连同中间内容整段丢弃；找不到（未闭合）则保留该开括号。
+            let saved = chars.clone();
+            let mut found = false;
+            for (_, nc) in chars.by_ref() {
+                if is_close(nc) {
+                    found = true;
+                    break;
+                }
+            }
+            if found {
+                continue;
+            }
+            close_exhausted = true;
+            chars = saved;
+        }
+        if !is_punct_or_ws(c) {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// 取主唱：按 `/`、`、`、`,`、`&` 拆分，返回首段 trim 结果。
@@ -45,9 +84,36 @@ pub fn first_artist(artist: &str) -> String {
 /// 与 `player_provider.dart:1433` `_matchOnlineTitle` 及
 /// `recognize_page.dart:199` `_normTitle` 字符集一致。
 pub fn loose_norm(text: &str) -> String {
-    let re =
-        regex::Regex::new(r"[\s\-_（）()【】\[\].、，,·/\\+&]").expect("内置静态正则必须可编译");
-    re.replace_all(&text.to_lowercase(), "").into_owned()
+    // 等价于 `[\s\-_（）()【】\[\].、，,·/\\+&]` 全量删除，单次预分配 + 字符过滤。
+    let mut out = String::with_capacity(text.len());
+    for c in text.to_lowercase().chars() {
+        let drop = c.is_whitespace()
+            || matches!(
+                c,
+                '-' | '_'
+                    | '（'
+                    | '）'
+                    | '('
+                    | ')'
+                    | '【'
+                    | '】'
+                    | '['
+                    | ']'
+                    | '.'
+                    | '、'
+                    | '，'
+                    | ','
+                    | '·'
+                    | '/'
+                    | '\\'
+                    | '+'
+                    | '&'
+            );
+        if !drop {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// 松匹配：两串松归一后相等，或双方长度均 ≥3 且互为包含。
@@ -125,5 +191,51 @@ mod tests {
     fn simple_norm_only_trim_lower() {
         assert_eq!(simple_norm("  Song (DJ)  "), "song (dj)");
         assert_eq!(simple_norm("ABC"), "abc");
+    }
+
+    #[test]
+    fn norms_match_reference_regex_on_adversarial_inputs() {
+        use regex::Regex;
+        let re_bracket = Regex::new(r"[（(【\[][^）)】\]]*[）)】\]]").unwrap();
+        let re_punct = Regex::new(r"[\s'’`·・~～!！?？.。,，、]").unwrap();
+        let re_loose = Regex::new(r"[\s\-_（）()【】\[\].、，,·/\\+&]").unwrap();
+        let ref_strong = |text: &str| {
+            let lower = text.to_lowercase();
+            let s = re_bracket.replace_all(&lower, "");
+            re_punct.replace_all(s.trim(), "").into_owned()
+        };
+        let ref_loose = |text: &str| re_loose.replace_all(&text.to_lowercase(), "").into_owned();
+
+        let alphabet = [
+            'a', 'B', 'İ', 'ß', '中', '（', '(', '【', '[', '）', ')', '】', ']', '\n', '\t', ' ', '\u{0085}',
+            '\u{00a0}', '\u{3000}', '-', '_', '.', '、', '，', ',', '·', '/', '\\', '+', '&', '\'', '’', '`',
+            '・', '~', '～', '!', '！', '?', '？', '。', '💡',
+        ];
+        let mut seed: u64 = 0x9e3779b97f4a7c15;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let mut corpus: Vec<String> = vec![
+            String::new(),
+            "[[[[[[[[unclosed".into(),
+            "][) ( 【 [ ) 】 ]".into(),
+            "[[nested] tail".into(),
+            "[unclosed (also open".into(),
+            "([)] mixed".into(),
+        ];
+        for _ in 0..3000 {
+            let len = (next() % 40) as usize;
+            let s: String = (0..len)
+                .map(|_| alphabet[(next() as usize) % alphabet.len()])
+                .collect();
+            corpus.push(s);
+        }
+        for s in &corpus {
+            assert_eq!(strong_norm(s), ref_strong(s), "strong mismatch on {s:?}");
+            assert_eq!(loose_norm(s), ref_loose(s), "loose mismatch on {s:?}");
+        }
     }
 }

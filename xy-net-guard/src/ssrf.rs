@@ -695,6 +695,19 @@ async fn validate_outbound_url_inner(url: &str, strict: bool) -> Result<reqwest:
     // 若 host 是 IP 字面量，同步校验已覆盖；仅域名再经解析复核，并把合规 IP 钉住，
     // 供 OutboundDnsResolver 在连接时直接复用，杜绝 DNS rebinding 的校验/连接两次解析偏差。
     if host.parse::<IpAddr>().is_err() {
+        // 钉住表命中且仍在 TTL 内时直接放行，避免每次请求重复 lookup_host 与全表 retain。
+        // 不刷新原过期时间（到期后仍重新解析复核）；strict 模式若钉住结果含私网/保留段
+        // 则回退原解析分支，语义与 OutboundDnsResolver 的 strict 复核保持一致。
+        if let Some(cached) = pinned_anchor(&host).filter(|ips| !ips.is_empty()) {
+            let reusable = if strict {
+                cached.iter().all(|ip| !strict_dns_forbidden(*ip))
+            } else {
+                !cached.iter().all(is_fake_ipv4)
+            };
+            if reusable {
+                return Ok(parsed);
+            }
+        }
         let mut ips = if strict {
             resolve_allowed_ips_strict(&host, port).await?
         } else {

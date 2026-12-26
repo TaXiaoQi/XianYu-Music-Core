@@ -1,6 +1,13 @@
 /// 统一 MD5 小写 hex（云盘账号 ID/签名等共用；输入按 UTF-8 字节）。
 pub fn md5_hex(input: &str) -> String {
-    format!("{:x}", md5::compute(input.as_bytes()))
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let digest = md5::compute(input.as_bytes());
+    let mut out = String::with_capacity(32);
+    for b in digest.0 {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
 }
 
 /// 统一 SHA-1 小写 hex（云盘 139 密码摘要等共用；输入按 UTF-8 字节）。

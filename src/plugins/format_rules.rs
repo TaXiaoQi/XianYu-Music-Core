@@ -7,7 +7,32 @@
 
 use regex::Regex;
 use serde_json::{json, Value};
-use std::sync::OnceLock;
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex, OnceLock};
+
+/// 有界正则缓存（同时缓存无效正则的 None 结果，避免非法自定义规则反复编译）。
+fn cached_regex(pattern: &str) -> Option<Regex> {
+    const CACHE_CAP: usize = 1024;
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<Regex>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(hit) = cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(pattern)
+        .cloned()
+    {
+        return hit;
+    }
+    let compiled = Regex::new(pattern).ok();
+    let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if map.len() < CACHE_CAP {
+        map.insert(pattern.to_string(), compiled.clone());
+    }
+    compiled
+}
+
+/// 内置规则单例：供内部判定函数复用，避免每次 json! 构造 4 棵规则 Value 树。
+static BUILT_IN_RULES: LazyLock<FormatRules> = LazyLock::new(built_in_format_rules);
 
 /// Baka V2 首行标记
 pub const BAKA_V2_MARKER: &str = "// @baka-provider 2";
@@ -18,7 +43,7 @@ pub fn rule_item_matches(item: &Value, s: &str) -> bool {
     if pattern.is_empty() {
         return false;
     }
-    let Ok(rx) = Regex::new(pattern) else {
+    let Some(rx) = cached_regex(pattern) else {
         return false;
     };
     if !rx.is_match(s) {
@@ -29,10 +54,7 @@ pub fn rule_item_matches(item: &Value, s: &str) -> bool {
         .and_then(Value::as_str)
         .filter(|r| !r.is_empty())
     {
-        match Regex::new(req) {
-            Ok(rx2) => return rx2.is_match(s),
-            Err(_) => return false,
-        }
+        return cached_regex(req).map(|rx2| rx2.is_match(s)).unwrap_or(false);
     }
     true
 }
@@ -151,21 +173,19 @@ pub fn is_baka_v2_script_with_marker(script: &str, marker: &str) -> bool {
         .next()
         .unwrap_or("")
         .trim_end_matches('\r');
-    regex::RegexBuilder::new(marker)
-        .case_insensitive(true)
-        .build()
+    cached_regex(&format!("(?i){marker}"))
         .map(|rx| rx.is_match(first))
         .unwrap_or(false)
 }
 
 /// lx 判定（内置规则；对齐 lxPluginEngineBase.ts:167-195 / plugin_engine.dart:87-113）
 pub fn is_lx_script(script: &str) -> bool {
-    built_in_format_rules().is_lx(script.trim())
+    BUILT_IN_RULES.is_lx(script.trim())
 }
 
 /// 格式判定：baka_v2 / lx / musicfree / anime / unknown（内置规则）
 pub fn detect_format(script: &str) -> &'static str {
-    detect_format_with(script, &built_in_format_rules())
+    detect_format_with(script, &BUILT_IN_RULES)
 }
 
 /// 格式判定（内置 + site_configs 覆盖合并后的规则）

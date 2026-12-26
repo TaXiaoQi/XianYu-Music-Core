@@ -38,10 +38,12 @@ const K_TABLE: [u32; 64] = [
 /// 计算 `data` 的 MD5 哈希，返回 32 位小写 hex 字符串
 fn md5_hex(data: &[u8]) -> String {
     // md5_hex
+    const HEX: &[u8; 16] = b"0123456789abcdef";
     let digest = md5_compute(data);
     let mut s = String::with_capacity(32);
     for b in digest.iter() {
-        s.push_str(&format!("{:02x}", b));
+        s.push(HEX[(b >> 4) as usize] as char);
+        s.push(HEX[(b & 0x0f) as usize] as char);
     }
     s
 }

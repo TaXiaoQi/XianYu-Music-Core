@@ -100,6 +100,34 @@ fn matches_any(msg: &str, compiled_list: &[Regex]) -> bool {
     compiled_list.iter().any(|re| re.is_match(msg))
 }
 
+fn compile_ci_filtered<'a>(patterns: impl Iterator<Item = &'a str>) -> Vec<Regex> {
+    patterns
+        .filter_map(|p| Regex::new(&format!("(?i){p}")).ok())
+        .collect()
+}
+
+fn custom_regexes(patterns: &[String]) -> std::sync::Arc<Vec<Regex>> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+    const CACHE_CAP: usize = 64;
+    static CACHE: OnceLock<Mutex<HashMap<Vec<String>, Arc<Vec<Regex>>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(hit) = cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(patterns)
+        .cloned()
+    {
+        return hit;
+    }
+    let compiled = Arc::new(compile_ci_filtered(patterns.iter().map(String::as_str)));
+    let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if map.len() < CACHE_CAP {
+        map.insert(patterns.to_vec(), compiled.clone());
+    }
+    compiled
+}
+
 /// 音质不支持判定（case-insensitive，对齐三端 RegExp i 标志）。
 pub fn is_unsupported_quality(msg: &str) -> bool {
     static CACHE: OnceLock<Vec<Regex>> = OnceLock::new();
@@ -143,11 +171,7 @@ pub fn matches_any_pattern(msg: &str, patterns: &[String]) -> bool {
     if patterns.is_empty() {
         return false;
     }
-    patterns.iter().any(|p| {
-        Regex::new(&format!("(?i){p}"))
-            .map(|re| re.is_match(msg))
-            .unwrap_or(false)
-    })
+    matches_any(msg, &custom_regexes(patterns))
 }
 
 /// 歌曲级错误（歌曲不存在/下架/版权/会员限制等）：三端默认正则表。
@@ -170,15 +194,15 @@ pub fn song_level_error_patterns() -> &'static [&'static str] {
 
 /// 歌曲级错误判定：优先使用下发 patterns（非空时），否则使用内置默认表。
 pub fn is_song_level_error(message: &str, patterns: &[String]) -> bool {
-    let list: Vec<String> = if patterns.is_empty() {
-        song_level_error_patterns()
-            .iter()
-            .map(|p| (*p).to_string())
-            .collect()
+    if patterns.is_empty() {
+        static DEFAULT_CACHE: OnceLock<Vec<Regex>> = OnceLock::new();
+        let list = DEFAULT_CACHE.get_or_init(|| {
+            compile_ci_filtered(song_level_error_patterns().iter().copied())
+        });
+        matches_any(message, list)
     } else {
-        patterns.to_vec()
-    };
-    matches_any_pattern(message, &list)
+        matches_any_pattern(message, patterns)
+    }
 }
 
 #[cfg(test)]
