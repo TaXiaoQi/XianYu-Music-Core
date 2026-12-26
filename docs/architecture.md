@@ -52,8 +52,8 @@
 
 `xianyu_core` 保持单 crate 模块化单体，通过 Cargo feature 按消费端裁剪：
 
-- `default = ["full"]` 保持向后兼容；`full = ["client", "control_channel"]`。
-- 能力轴（可叠加、只向下依赖）：`music_base`、`music_tags`、`music_library`、`music_lyrics`、`music_online`；`audio_codec`、`audio_convert`、`player`、`toolbox`；听歌识曲 `recognize`；`database`、`statistics`、`remote`、`settings_store`、`sqlite`；`cloud_drive`、`host_crypto`、`dlna`、`control_channel`、`plugin_runtime`、`client_extras`、`s2t`、`text_encoding`、`filename_meta`。
+- `default = ["full"]` 保持向后兼容；`full = ["client", "control_channel", "convolution_ir"]`。
+- 能力轴（可叠加、只向下依赖）：`music_base`、`music_tags`、`music_library`、`music_lyrics`、`music_online`；`audio_codec`、`audio_convert`、`player`、`toolbox`；听歌识曲 `recognize`；`database`、`statistics`、`remote`、`settings_store`、`sqlite`；`cloud_drive`、`host_crypto`、`dlna`、`control_channel`、`convolution_ir`、`plugin_runtime`、`client_extras`、`s2t`、`text_encoding`、`filename_meta`。
 - 预设（消费端只选预设，不手拼能力）：
 
 | 预设 | 适用端 | 能力范围 |
@@ -62,8 +62,8 @@
 | `source_server` | Source-Server | 在线音源（LX 搜索/榜单/直链解析）+ 网盘解析 + 平台加密 + 识曲，不含播放器/数据库/曲库/歌词/插件 |
 | `watch` | Watch | 客户端能力去掉音频转码、桌面远控与客户端杂项 |
 | `store` | 商店干净版 | 客户端能力去掉在线音源与插件运行时 |
-| `client` | Mobile | 客户端通用能力，不含桌面远控通道 |
-| `full` | Desktop / 测试基线 | 全部能力（`client` + `control_channel`） |
+| `client` | Mobile | 客户端通用能力，不含桌面远控通道与卷积混响 IR（卷积预设回退算法混响） |
+| `full` | Desktop / 测试基线 | 全部能力（`client` + `control_channel` + `convolution_ir`） |
 
 新增模块或跨模块引用时，必须同步在 `Cargo.toml` 声明能力归属与 feature 蕴含；
 `tests/feature_closure.rs` 会检查模块声明的 feature 门控、模块间引用的闭包覆盖，

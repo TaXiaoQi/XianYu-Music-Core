@@ -458,10 +458,11 @@ fn full_and_client_presets_cover_every_capability() {
     let client = expand(&features, "client");
     for cap in capabilities {
         assert!(full.contains(cap), "full 预设未覆盖能力 feature `{cap}`");
-        if cap != "control_channel" {
+        // 平台专属能力：桌面远控通道与卷积混响 IR（12 个 WAV 约 6MB）不进 Mobile client
+        if cap != "control_channel" && cap != "convolution_ir" {
             assert!(
                 client.contains(cap),
-                "client 预设未覆盖能力 feature `{cap}`（除 control_channel 外应覆盖全部）"
+                "client 预设未覆盖能力 feature `{cap}`（除 control_channel / convolution_ir 外应覆盖全部）"
             );
         }
     }

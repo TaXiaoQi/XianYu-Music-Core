@@ -95,6 +95,9 @@ control_channel = [
     "dep:ring",
     "dep:sha2",
 ]
+# 卷积混响脉冲响应（12 个 WAV 内嵌约 6MB）：仅桌面端全量构建内嵌；
+# Mobile client 预设不启用，卷积预设自动回退算法混响以控制安装包体积
+convolution_ir = []
 # SQLite（供 database / remote / music / player / statistics / toolbox 共用）
 sqlite = ["dep:rusqlite"]
 # 文本编码修复（Latin-1 / GBK 乱码自愈）
@@ -246,7 +249,7 @@ toolbox = [
 ]
 
 # ===================== 预设（面向消费方） =====================
-# 通用客户端：除桌面远控通道外的全部能力（Mobile 使用）
+# 通用客户端：除桌面远控通道与卷积混响 IR 外的全部能力（Mobile 使用）
 client = [
     "audio_codec",
     "audio_convert",
@@ -270,8 +273,8 @@ client = [
     "text_encoding",
     "toolbox",
 ]
-# 全量：客户端 + 桌面远控通道（Desktop 默认 / 测试基线）
-full = ["client", "control_channel"]
+# 全量：客户端 + 桌面远控通道 + 卷积混响 IR（Desktop 默认 / 测试基线）
+full = ["client", "control_channel", "convolution_ir"]
 # 商店干净版：无在线音源、无插件运行时（仅本地/云盘）
 store = [
     "audio_codec",

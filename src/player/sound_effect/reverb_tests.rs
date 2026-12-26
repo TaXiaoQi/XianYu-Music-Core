@@ -378,6 +378,7 @@ fn test_algo_presets_are_distinct() {
 // --- 卷积混响集成测试 ---
 
 #[test]
+#[cfg(feature = "convolution_ir")]
 fn test_convolution_reverb_integration() {
     let mut rack = ReverbRack::new();
     rack.prepare(44100.0, 2);
@@ -402,6 +403,7 @@ fn test_convolution_reverb_integration() {
 }
 
 #[test]
+#[cfg(feature = "convolution_ir")]
 fn test_convolution_vs_algorithm_different() {
     let mut rack_conv = ReverbRack::new();
     rack_conv.prepare(44100.0, 2);

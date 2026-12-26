@@ -223,6 +223,7 @@ impl ConvolutionReverb {
 // =========================================================================
 // =========================================================================
 
+#[cfg(feature = "convolution_ir")]
 fn preset_to_ir_data(preset: &str) -> Option<&'static [u8]> {
     match preset {
         "phone" => Some(include_bytes!(
@@ -262,6 +263,12 @@ fn preset_to_ir_data(preset: &str) -> Option<&'static [u8]> {
         )),
         _ => None,
     }
+}
+
+// Mobile client 预设不内嵌 12 个 WAV 脉冲响应（约 6MB）：卷积预设回退算法混响。
+#[cfg(not(feature = "convolution_ir"))]
+fn preset_to_ir_data(_preset: &str) -> Option<&'static [u8]> {
+    None
 }
 
 // =========================================================================
@@ -449,6 +456,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "convolution_ir")]
     fn test_convolution_reverb_load_preset() {
         let mut conv = ConvolutionReverb::new();
         conv.prepare(44100.0);
@@ -475,6 +483,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "convolution_ir")]
     fn test_parse_wav_ir_valid() {
         let wav_data = preset_to_ir_data("hall").expect("hall IR 应存在");
         let (ir_l, ir_r) = parse_wav_ir(wav_data, 44100.0);
