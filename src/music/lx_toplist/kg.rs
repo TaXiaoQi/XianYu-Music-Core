@@ -3,7 +3,7 @@
 use super::*;
 use crate::error::CoreError;
 
-use crate::music::lx_search::{build_kugou_cover_url, size_formate};
+use crate::music::lx_search::{build_kugou_cover_url, push_lx_type, size_formate};
 
 /// kg 榜单接口各档位 hash 独立（320hash/sqhash/hash_high/hash_super），高档位
 /// 解析必须用对应档位的 hash，主 hash 平摊会导致高档位探测全部失败被过滤。
@@ -33,12 +33,7 @@ fn kg_declared_types(s: &serde_json::Value) -> (Vec<LxTypeTuple>, HashMap<String
     let mut types = Vec::new();
     let mut lx_types = HashMap::new();
     for (quality, entry) in entries.into_iter().flatten() {
-        types.push(LxTypeTuple {
-            quality_type: quality.clone(),
-            size: entry.size.clone(),
-            hash: entry.hash.clone(),
-        });
-        lx_types.insert(quality, entry);
+        push_lx_type(&mut types, &mut lx_types, &quality, entry.size, entry.hash);
     }
     (types, lx_types)
 }

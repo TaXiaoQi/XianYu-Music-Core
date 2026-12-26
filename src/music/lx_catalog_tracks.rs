@@ -1,5 +1,45 @@
 use super::*;
 
+fn wy_track_item(song: &Value, source: &str, fallback_album_id: &str) -> LxSearchItem {
+    let al = song.get("album").or_else(|| song.get("al"));
+    let ar = song
+        .get("artists")
+        .or_else(|| song.get("ar"))
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let singer = ar
+        .iter()
+        .filter_map(|s| s.get("name").and_then(|n| n.as_str()))
+        .collect::<Vec<&str>>()
+        .join("、");
+    let duration = song
+        .get("duration")
+        .or_else(|| song.get("dt"))
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0)
+        / 1000.0;
+    let img = al
+        .and_then(|a| a.get("picUrl"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.replace("http://", "https://"));
+    simple_item(
+        source,
+        song.get("id").map(|v| v.to_string()).unwrap_or_default(),
+        song.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+        &singer,
+        al.and_then(|a| a.get("name"))
+            .and_then(|v| v.as_str())
+            .unwrap_or(""),
+        al.and_then(|a| a.get("id"))
+            .cloned()
+            .unwrap_or(Value::String(fallback_album_id.to_string())),
+        format_play_time(duration),
+        img,
+        None,
+    )
+}
+
 /// LX 歌单曲目拉取（对齐桌面 lxGetPlaylistTracks）。
 pub async fn lx_playlist_tracks(
     source: &str,
@@ -263,45 +303,7 @@ pub async fn lx_playlist_tracks(
                         .unwrap_or_default();
                     let list: Vec<LxSearchItem> = tracks
                         .iter()
-                        .map(|song| {
-                            let al = song.get("album").or_else(|| song.get("al"));
-                            let ar = song
-                                .get("artists")
-                                .or_else(|| song.get("ar"))
-                                .and_then(|v| v.as_array())
-                                .cloned()
-                                .unwrap_or_default();
-                            let singer = ar
-                                .iter()
-                                .filter_map(|s| s.get("name").and_then(|n| n.as_str()))
-                                .collect::<Vec<&str>>()
-                                .join("、");
-                            let duration = song
-                                .get("duration")
-                                .or_else(|| song.get("dt"))
-                                .and_then(|v| v.as_f64())
-                                .unwrap_or(0.0)
-                                / 1000.0;
-                            let img = al
-                                .and_then(|a| a.get("picUrl"))
-                                .and_then(|v| v.as_str())
-                                .map(|s| s.replace("http://", "https://"));
-                            simple_item(
-                                source,
-                                song.get("id").map(|v| v.to_string()).unwrap_or_default(),
-                                song.get("name").and_then(|v| v.as_str()).unwrap_or(""),
-                                &singer,
-                                al.and_then(|a| a.get("name"))
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or(""),
-                                al.and_then(|a| a.get("id"))
-                                    .cloned()
-                                    .unwrap_or(Value::String(String::new())),
-                                format_play_time(duration),
-                                img,
-                                None,
-                            )
-                        })
+                        .map(|song| wy_track_item(song, source, ""))
                         .collect();
                     LxPlaylistTracksResult {
                         is_end: (list.len() as u32) < limit,
@@ -613,45 +615,7 @@ pub async fn lx_album_songs(
                 .unwrap_or_default();
             let list: Vec<LxSearchItem> = songs
                 .iter()
-                .map(|song| {
-                    let al = song.get("album").or_else(|| song.get("al"));
-                    let ar = song
-                        .get("artists")
-                        .or_else(|| song.get("ar"))
-                        .and_then(|v| v.as_array())
-                        .cloned()
-                        .unwrap_or_default();
-                    let singer = ar
-                        .iter()
-                        .filter_map(|s| s.get("name").and_then(|n| n.as_str()))
-                        .collect::<Vec<&str>>()
-                        .join("、");
-                    let duration = song
-                        .get("duration")
-                        .or_else(|| song.get("dt"))
-                        .and_then(|v| v.as_f64())
-                        .unwrap_or(0.0)
-                        / 1000.0;
-                    let img = al
-                        .and_then(|a| a.get("picUrl"))
-                        .and_then(|v| v.as_str())
-                        .map(|s| s.replace("http://", "https://"));
-                    simple_item(
-                        "wy",
-                        song.get("id").map(|v| v.to_string()).unwrap_or_default(),
-                        song.get("name").and_then(|v| v.as_str()).unwrap_or(""),
-                        &singer,
-                        al.and_then(|a| a.get("name"))
-                            .and_then(|v| v.as_str())
-                            .unwrap_or(""),
-                        al.and_then(|a| a.get("id"))
-                            .cloned()
-                            .unwrap_or(Value::String(album_id.to_string())),
-                        format_play_time(duration),
-                        img,
-                        None,
-                    )
-                })
+                .map(|song| wy_track_item(song, "wy", album_id))
                 .collect();
             Ok(list)
         }

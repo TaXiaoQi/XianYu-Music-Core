@@ -1,7 +1,6 @@
 import 'media_url.dart';
 import 'plugin_engine_exceptions.dart';
 import 'plugin_models.dart';
-import 'plugin_quality_rules.dart';
 
 /// PluginEngine 对 Baka 管理器暴露的最小能力接口（避免共享包反向依赖客户端引擎）。
 abstract interface class BakaPluginEngine {
@@ -94,10 +93,7 @@ class BakaPluginManager {
     );
   }
 
-  List<String> getSupportedQualities(
-    BakaPluginEngine engine,
-    String pluginId,
-  ) {
+  List<String> getSupportedQualities(BakaPluginEngine engine, String pluginId) {
     final raw = engine.metadataOf(pluginId)?['supportedQualities'];
     if (raw is List) {
       final out = <String>{};
@@ -180,13 +176,7 @@ class BakaPluginManager {
       if (url != null) return url;
       final legacy = engine.bakaLegacyQuality(qk);
       if (legacy != null && attempted.add(legacy)) {
-        final legacyUrl = await _tryOnce(
-          engine,
-          source,
-          musicItem,
-          legacy,
-          qk,
-        );
+        final legacyUrl = await _tryOnce(engine, source, musicItem, legacy, qk);
         if (legacyUrl != null) return legacyUrl;
       }
     }

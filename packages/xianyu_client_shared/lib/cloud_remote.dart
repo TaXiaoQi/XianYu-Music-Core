@@ -16,6 +16,7 @@ import 'cloud_bridge.dart';
 import 'json_safe.dart';
 
 import 'cloud_credentials_store.dart';
+import 'cloud_provider.dart';
 import 'cloud_types.dart';
 
 /// rotated_cred 回写：rust 刷新的凭据落盘。
@@ -276,4 +277,84 @@ Future<CloudDirectLink> rustShareDirectLink(
     throw const CloudException('网盘数据解析失败');
   }
   return _directLinkFromJson(result);
+}
+
+/// Rust 桥接网盘公共骨架：承载十盘完全一致的 rust* 一行转发默认实现。
+///
+/// 各盘子类仍继承 [CloudProvider] 并对外暴露同名同签名方法；个别盘有特殊
+/// 逻辑（如百度 `parseShareLink` 携带凭据）时保留自身 override 覆盖即可。
+abstract class RustBridgeCloudProvider extends CloudProvider {
+  RustBridgeCloudProvider({super.credentialsStore});
+
+  /// 是否开放免转存分享直链（仅声明支持的盘开启，其余保持基类不支持异常）。
+  bool get shareDirectLinkEnabled => false;
+
+  @override
+  Future<bool> validate(Map<String, String> cred) =>
+      rustValidate(id, cred, credentialsStore: credentialsStore);
+
+  @override
+  Future<CloudListResult> listDir(
+    Map<String, String> cred,
+    String path, {
+    String? cursor,
+  }) => rustListDir(
+    id,
+    cred,
+    path,
+    cursor: cursor,
+    credentialsStore: credentialsStore,
+  );
+
+  @override
+  Future<CloudShareParse> parseShareLink(String url, String? pwd) =>
+      rustParseShare(id, url, pwd, credentialsStore: credentialsStore);
+
+  @override
+  Future<List<CloudFile>> transferShareFiles(
+    Map<String, String> cred,
+    CloudShareParse share,
+  ) => rustTransferShare(id, cred, share, credentialsStore: credentialsStore);
+
+  @override
+  Future<CloudDirectLink> getDirectLink(
+    Map<String, String> cred,
+    CloudFile file,
+  ) => rustDirectLink(id, cred, file, credentialsStore: credentialsStore);
+
+  @override
+  Future<CloudListResult> searchFiles(
+    Map<String, String> cred,
+    String keyword, {
+    String? cursor,
+  }) {
+    if (!supportsSearch) {
+      return super.searchFiles(cred, keyword, cursor: cursor);
+    }
+    return rustSearchFiles(
+      id,
+      cred,
+      keyword,
+      cursor: cursor,
+      credentialsStore: credentialsStore,
+    );
+  }
+
+  @override
+  Future<CloudDirectLink> getShareDirectLink(
+    Map<String, String>? cred,
+    CloudShareParse share,
+    CloudFile file,
+  ) {
+    if (!shareDirectLinkEnabled) {
+      return super.getShareDirectLink(cred, share, file);
+    }
+    return rustShareDirectLink(
+      id,
+      cred,
+      share,
+      file,
+      credentialsStore: credentialsStore,
+    );
+  }
 }

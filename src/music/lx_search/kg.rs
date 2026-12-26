@@ -43,65 +43,21 @@ pub fn kg_filter_data(raw: &serde_json::Value) -> LxSearchItem {
         .unwrap_or("")
         .to_string();
 
-    if file_size != 0.0 {
-        let s = size_formate(file_size);
-        types.push(LxTypeTuple {
-            quality_type: "128k".into(),
-            size: Some(s.clone()),
-            hash: Some(file_hash.clone()),
-        });
-        lx_types.insert(
-            "128k".into(),
-            LxTypeEntry {
-                size: Some(s),
-                hash: Some(file_hash.clone()),
-            },
-        );
-    }
-    if hq_size != 0.0 {
-        let s = size_formate(hq_size);
-        types.push(LxTypeTuple {
-            quality_type: "320k".into(),
-            size: Some(s.clone()),
-            hash: Some(hq_hash.clone()),
-        });
-        lx_types.insert(
-            "320k".into(),
-            LxTypeEntry {
-                size: Some(s),
-                hash: Some(hq_hash),
-            },
-        );
-    }
-    if sq_size != 0.0 {
-        let s = size_formate(sq_size);
-        types.push(LxTypeTuple {
-            quality_type: "flac".into(),
-            size: Some(s.clone()),
-            hash: Some(sq_hash.clone()),
-        });
-        lx_types.insert(
-            "flac".into(),
-            LxTypeEntry {
-                size: Some(s),
-                hash: Some(sq_hash),
-            },
-        );
-    }
-    if res_size != 0.0 {
-        let s = size_formate(res_size);
-        types.push(LxTypeTuple {
-            quality_type: "flac24bit".into(),
-            size: Some(s.clone()),
-            hash: Some(res_hash.clone()),
-        });
-        lx_types.insert(
-            "flac24bit".into(),
-            LxTypeEntry {
-                size: Some(s),
-                hash: Some(res_hash),
-            },
-        );
+    for (size, quality, hash) in [
+        (file_size, "128k", &file_hash),
+        (hq_size, "320k", &hq_hash),
+        (sq_size, "flac", &sq_hash),
+        (res_size, "flac24bit", &res_hash),
+    ] {
+        if size != 0.0 {
+            push_lx_type(
+                &mut types,
+                &mut lx_types,
+                quality,
+                Some(size_formate(size)),
+                Some(hash.clone()),
+            );
+        }
     }
 
     let image = raw
@@ -224,17 +180,12 @@ pub fn kg_filter_data_v3(raw: &serde_json::Value) -> Option<LxSearchItem> {
     let mut types = Vec::new();
     let mut lx_types = HashMap::new();
     if !hash.is_empty() {
-        types.push(LxTypeTuple {
-            quality_type: "128k".into(),
-            size: Some(String::new()),
-            hash: Some(hash.clone()),
-        });
-        lx_types.insert(
-            "128k".into(),
-            LxTypeEntry {
-                size: Some(String::new()),
-                hash: Some(hash.clone()),
-            },
+        push_lx_type(
+            &mut types,
+            &mut lx_types,
+            "128k",
+            Some(String::new()),
+            Some(hash.clone()),
         );
     }
 

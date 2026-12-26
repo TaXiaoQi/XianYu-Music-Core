@@ -48,12 +48,7 @@ fn qs_item_from_track(track: &serde_json::Value) -> Option<LxSearchItem> {
                 continue;
             };
             let size = br.get("size").and_then(|v| v.as_f64()).map(size_formate);
-            types.push(LxTypeTuple {
-                quality_type: lx_q.into(),
-                size: size.clone(),
-                hash: None,
-            });
-            lx_types.insert(lx_q.into(), LxTypeEntry { size, hash: None });
+            push_lx_type(&mut types, &mut lx_types, lx_q, size, None);
         }
     }
 

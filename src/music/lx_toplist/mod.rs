@@ -17,7 +17,8 @@ use std::time::Duration;
 use serde::Serialize;
 
 use crate::music::lx_search::{
-    decode_name, format_play_time, http_get_json, http_get_text, LxSearchItem, LxTypeTuple,
+    decode_name, format_play_time, http_get_json, http_get_text, push_lx_type, LxSearchItem,
+    LxTypeTuple,
 };
 use crate::music::url_resolver::LxTypeEntry;
 
@@ -117,23 +118,10 @@ pub fn declared_types(
         "wy" => &["128k", "320k", "flac", "flac24bit", "master"],
         _ => &["128k", "320k", "flac", "flac24bit"],
     };
-    let types = qualities
-        .iter()
-        .map(|q| LxTypeTuple {
-            quality_type: (*q).into(),
-            size: None,
-            hash: hash.clone(),
-        })
-        .collect();
+    let mut types = Vec::new();
     let mut lx_types = HashMap::new();
     for q in qualities {
-        lx_types.insert(
-            (*q).into(),
-            LxTypeEntry {
-                size: None,
-                hash: hash.clone(),
-            },
-        );
+        push_lx_type(&mut types, &mut lx_types, q, None, hash.clone());
     }
     (types, lx_types)
 }

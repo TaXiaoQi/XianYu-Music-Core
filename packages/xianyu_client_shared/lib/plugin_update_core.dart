@@ -1,6 +1,5 @@
 import 'dart:convert';
 
-import 'client_hooks.dart';
 import 'json_safe.dart';
 import 'plugin_models.dart';
 import 'plugin_subscriptions.dart';
@@ -49,7 +48,9 @@ List<String> _parseVersionTokens(String v) {
       final isDigitCur = _isVersionDigit(s[i]);
       final isDigitNext = _isVersionDigit(s[i + 1]);
       if ((isDigitCur && _isVersionAlpha(s[i + 1])) ||
-          (!isDigitCur && !isDigitNext && _isVersionAlpha(s[i]) &&
+          (!isDigitCur &&
+              !isDigitNext &&
+              _isVersionAlpha(s[i]) &&
               isDigitNext)) {
         buf.write('.');
       }
@@ -116,11 +117,7 @@ String? extractMusicFreeSrcUrlFallback(String script) {
 
 // ==================== 订阅解析 / 匹配 / 缓存 ====================
 
-typedef PluginSubscriptionItem = ({
-  String url,
-  String? version,
-  String? name,
-});
+typedef PluginSubscriptionItem = ({String url, String? version, String? name});
 
 typedef PluginSubscriptionResolution = ({
   List<PluginSubscriptionItem> items,
@@ -215,10 +212,7 @@ bool matchPluginSubscriptionItem(
 
 /// 订阅条目解析器（可选服务端解析优先 + 5 分钟缓存 + 并发合并）。
 class PluginSubscriptionResolver {
-  PluginSubscriptionResolver({
-    required this.fetchScript,
-    this.serverResolve,
-  });
+  PluginSubscriptionResolver({required this.fetchScript, this.serverResolve});
 
   final Future<String?> Function(String url) fetchScript;
   final Future<PluginSubscriptionResolution?> Function(String subUrl)?
@@ -395,8 +389,7 @@ Future<PluginUpdateCheckResult?> resolveLocalPluginUpdateCandidate({
       : false;
   final formatMigrated = targetIsBakav2 && source.format != PluginFormat.baka;
   final hasUpdate =
-      formatMigrated ||
-      await compareVersions(newVersion, source.version) > 0;
+      formatMigrated || await compareVersions(newVersion, source.version) > 0;
   return PluginUpdateCheckResult(
     hasUpdate: hasUpdate,
     currentVersion: source.version,

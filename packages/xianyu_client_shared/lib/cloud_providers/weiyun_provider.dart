@@ -13,7 +13,7 @@ import '../cloud_types.dart';
 import '../http_login_support.dart';
 import '../client_hooks.dart';
 
-class WeiyunProvider extends CloudProvider {
+class WeiyunProvider extends RustBridgeCloudProvider {
   WeiyunProvider({super.credentialsStore});
 
   @override
@@ -85,39 +85,4 @@ class WeiyunProvider extends CloudProvider {
       boundAt: DateTime.now(),
     );
   }
-
-  // ── 业务（rust 桥转发）─────────────────────────────────
-
-  @override
-  Future<bool> validate(Map<String, String> cred) =>
-      rustValidate(id, cred, credentialsStore: credentialsStore);
-
-  @override
-  Future<CloudListResult> listDir(
-    Map<String, String> cred,
-    String path, {
-    String? cursor,
-  }) => rustListDir(
-    id,
-    cred,
-    path,
-    cursor: cursor,
-    credentialsStore: credentialsStore,
-  );
-
-  @override
-  Future<CloudShareParse> parseShareLink(String url, String? pwd) =>
-      rustParseShare(id, url, pwd, credentialsStore: credentialsStore);
-
-  @override
-  Future<List<CloudFile>> transferShareFiles(
-    Map<String, String> cred,
-    CloudShareParse share,
-  ) => rustTransferShare(id, cred, share, credentialsStore: credentialsStore);
-
-  @override
-  Future<CloudDirectLink> getDirectLink(
-    Map<String, String> cred,
-    CloudFile file,
-  ) => rustDirectLink(id, cred, file, credentialsStore: credentialsStore);
 }

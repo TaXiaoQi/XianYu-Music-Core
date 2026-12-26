@@ -82,141 +82,26 @@ pub fn tx_handle_result(raw_list: &serde_json::Value) -> Vec<LxSearchItem> {
         let mut types = Vec::new();
         let mut lx_types = HashMap::new();
 
-        let size_128 = file
-            .get("size_128mp3")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
-        let size_320 = file
-            .get("size_320mp3")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
-        let size_flac = file
-            .get("size_flac")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
-        let size_hires = file
-            .get("size_hires")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
-
-        if size_128 > 0.0 {
-            let s = size_formate(size_128);
-            types.push(LxTypeTuple {
-                quality_type: "128k".into(),
-                size: Some(s.clone()),
-                hash: None,
-            });
-            lx_types.insert(
-                "128k".into(),
-                LxTypeEntry {
-                    size: Some(s),
-                    hash: None,
-                },
-            );
-        }
-        if size_320 > 0.0 {
-            let s = size_formate(size_320);
-            types.push(LxTypeTuple {
-                quality_type: "320k".into(),
-                size: Some(s.clone()),
-                hash: None,
-            });
-            lx_types.insert(
-                "320k".into(),
-                LxTypeEntry {
-                    size: Some(s),
-                    hash: None,
-                },
-            );
-        }
-        if size_flac > 0.0 {
-            let s = size_formate(size_flac);
-            types.push(LxTypeTuple {
-                quality_type: "flac".into(),
-                size: Some(s.clone()),
-                hash: None,
-            });
-            lx_types.insert(
-                "flac".into(),
-                LxTypeEntry {
-                    size: Some(s),
-                    hash: None,
-                },
-            );
-        }
-        let size_master = file
-            .get("size_master")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
-        let size_atmos = file
-            .get("size_atmos")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
-        let size_dolby = file
-            .get("size_dolby")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
-
-        if size_hires > 0.0 {
-            let s = size_formate(size_hires);
-            types.push(LxTypeTuple {
-                quality_type: "flac24bit".into(),
-                size: Some(s.clone()),
-                hash: None,
-            });
-            lx_types.insert(
-                "flac24bit".into(),
-                LxTypeEntry {
-                    size: Some(s),
-                    hash: None,
-                },
-            );
-        }
         // QQ 臻品母带 / 臻品全景声 / 杜比全景声，与桌面端 lxSearchTx.ts 对齐。
-        if size_master > 0.0 {
-            let s = size_formate(size_master);
-            types.push(LxTypeTuple {
-                quality_type: "master".into(),
-                size: Some(s.clone()),
-                hash: None,
-            });
-            lx_types.insert(
-                "master".into(),
-                LxTypeEntry {
-                    size: Some(s),
-                    hash: None,
-                },
-            );
-        }
-        if size_atmos > 0.0 {
-            let s = size_formate(size_atmos);
-            types.push(LxTypeTuple {
-                quality_type: "atmos".into(),
-                size: Some(s.clone()),
-                hash: None,
-            });
-            lx_types.insert(
-                "atmos".into(),
-                LxTypeEntry {
-                    size: Some(s),
-                    hash: None,
-                },
-            );
-        }
-        if size_dolby > 0.0 {
-            let s = size_formate(size_dolby);
-            types.push(LxTypeTuple {
-                quality_type: "dolby".into(),
-                size: Some(s.clone()),
-                hash: None,
-            });
-            lx_types.insert(
-                "dolby".into(),
-                LxTypeEntry {
-                    size: Some(s),
-                    hash: None,
-                },
-            );
+        for (key, quality) in [
+            ("size_128mp3", "128k"),
+            ("size_320mp3", "320k"),
+            ("size_flac", "flac"),
+            ("size_hires", "flac24bit"),
+            ("size_master", "master"),
+            ("size_atmos", "atmos"),
+            ("size_dolby", "dolby"),
+        ] {
+            let size = file.get(key).and_then(|v| v.as_f64()).unwrap_or(0.0);
+            if size > 0.0 {
+                push_lx_type(
+                    &mut types,
+                    &mut lx_types,
+                    quality,
+                    Some(size_formate(size)),
+                    None,
+                );
+            }
         }
 
         let album = item.get("album").unwrap_or(&serde_json::Value::Null);

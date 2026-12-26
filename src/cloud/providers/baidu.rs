@@ -51,13 +51,6 @@ const UA: &str =
 // xpan dlink 下载校验 UA 前缀（开放平台规则：下载请求 UA 须为 netdisk 系）。
 const NETDISK_UA: &str = "netdisk;P2SP;2.2.91.136;android-android;";
 
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
-
 /// OAuth 轨判定：cred 带 refreshToken / accessToken 即为 OAuth 凭据。
 fn is_oauth(cred: &Value) -> bool {
     cred.get("refreshToken")
@@ -711,5 +704,6 @@ async fn transfer_share(req: &CloudReq) -> Result<CloudOut, (i32, String)> {
 
 #[path = "baidu_direct.rs"]
 mod direct;
+use crate::cloud::now_ms;
 use direct::*;
 pub use direct::*;

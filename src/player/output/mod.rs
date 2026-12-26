@@ -113,235 +113,102 @@ pub fn start_exclusive_playback(request: ExclusivePlayRequest) -> Result<String,
     }
 }
 
-/// 停止独占播放并释放设备。
-pub fn stop_exclusive_playback() {
-    #[cfg(target_os = "android")]
-    {
-        android_aaudio::stop_exclusive_playback();
-    }
-    #[cfg(target_env = "ohos")]
-    {
-        ohos_audio::stop_exclusive_playback();
-    }
-    #[cfg(target_os = "ios")]
-    {
-        coreaudio::stop_exclusive_playback();
-    }
+macro_rules! platform_forward {
+    (
+        $(#[$meta:meta])*
+        pub fn $name:ident($($arg:ident : $ty:ty),* $(,)?) -> $ret:ty,
+        call($($carg:expr),* $(,)?) fallback $fallback:expr
+    ) => {
+        $(#[$meta])*
+        pub fn $name($($arg: $ty),*) -> $ret {
+            #[cfg(target_os = "android")]
+            {
+                android_aaudio::$name($($carg),*)
+            }
+            #[cfg(target_env = "ohos")]
+            {
+                ohos_audio::$name($($carg),*)
+            }
+            #[cfg(target_os = "ios")]
+            {
+                coreaudio::$name($($carg),*)
+            }
+            #[cfg(not(any(target_os = "android", target_env = "ohos", target_os = "ios")))]
+            {
+                $(let _ = $arg;)*
+                $fallback
+            }
+        }
+    };
 }
 
-/// 跳转到指定位置（秒）。`is_playing` 控制跳转后是否恢复播放。
-pub fn seek_exclusive(time_secs: f64, is_playing: bool) {
-    #[cfg(target_os = "android")]
-    {
-        android_aaudio::seek_exclusive(time_secs, is_playing);
-    }
-    #[cfg(target_env = "ohos")]
-    {
-        ohos_audio::seek_exclusive(time_secs, is_playing);
-    }
-    #[cfg(target_os = "ios")]
-    {
-        coreaudio::seek_exclusive(time_secs, is_playing);
-    }
-    #[cfg(not(any(target_os = "android", target_env = "ohos", target_os = "ios")))]
-    {
-        let _ = (time_secs, is_playing);
-    }
+platform_forward! {
+    /// 停止独占播放并释放设备。
+    pub fn stop_exclusive_playback() -> (), call() fallback ()
 }
 
-/// 暂停独占播放（不改变进度）。
-pub fn pause_exclusive() {
-    #[cfg(target_os = "android")]
-    {
-        android_aaudio::pause_exclusive();
-    }
-    #[cfg(target_env = "ohos")]
-    {
-        ohos_audio::pause_exclusive();
-    }
-    #[cfg(target_os = "ios")]
-    {
-        coreaudio::pause_exclusive();
-    }
+platform_forward! {
+    /// 跳转到指定位置（秒）。`is_playing` 控制跳转后是否恢复播放。
+    pub fn seek_exclusive(time_secs: f64, is_playing: bool) -> (), call(time_secs, is_playing) fallback ()
 }
 
-/// 从暂停恢复独占播放（不改变进度）。
-pub fn resume_exclusive() {
-    #[cfg(target_os = "android")]
-    {
-        android_aaudio::resume_exclusive();
-    }
-    #[cfg(target_env = "ohos")]
-    {
-        ohos_audio::resume_exclusive();
-    }
-    #[cfg(target_os = "ios")]
-    {
-        coreaudio::resume_exclusive();
-    }
+platform_forward! {
+    /// 暂停独占播放（不改变进度）。
+    pub fn pause_exclusive() -> (), call() fallback ()
 }
 
-/// 设置用户音量（0.0–1.0）。
-pub fn set_exclusive_volume(volume: f32) {
-    #[cfg(target_os = "android")]
-    {
-        android_aaudio::set_exclusive_volume(volume);
-    }
-    #[cfg(target_env = "ohos")]
-    {
-        ohos_audio::set_exclusive_volume(volume);
-    }
-    #[cfg(target_os = "ios")]
-    {
-        coreaudio::set_exclusive_volume(volume);
-    }
-    #[cfg(not(any(target_os = "android", target_env = "ohos", target_os = "ios")))]
-    {
-        let _ = volume;
-    }
+platform_forward! {
+    /// 从暂停恢复独占播放（不改变进度）。
+    pub fn resume_exclusive() -> (), call() fallback ()
 }
 
-/// 运行时更新音量平衡（ReplayGain）目标增益，平滑渐变不中断播放。
-pub fn set_exclusive_volume_balance_gain(gain: f32) {
-    #[cfg(target_os = "android")]
-    {
-        android_aaudio::set_exclusive_volume_balance_gain(gain);
-    }
-    #[cfg(target_env = "ohos")]
-    {
-        ohos_audio::set_exclusive_volume_balance_gain(gain);
-    }
-    #[cfg(target_os = "ios")]
-    {
-        coreaudio::set_exclusive_volume_balance_gain(gain);
-    }
-    #[cfg(not(any(target_os = "android", target_env = "ohos", target_os = "ios")))]
-    {
-        let _ = gain;
-    }
+platform_forward! {
+    /// 设置用户音量（0.0–1.0）。
+    pub fn set_exclusive_volume(volume: f32) -> (), call(volume) fallback ()
 }
 
-/// 更新 EQ 设置。
-pub fn set_exclusive_equalizer(settings_json: String) -> Result<(), CoreError> {
-    #[cfg(target_os = "android")]
-    {
-        android_aaudio::set_exclusive_equalizer(&settings_json)
-    }
-    #[cfg(target_env = "ohos")]
-    {
-        ohos_audio::set_exclusive_equalizer(&settings_json)
-    }
-    #[cfg(target_os = "ios")]
-    {
-        coreaudio::set_exclusive_equalizer(&settings_json)
-    }
-    #[cfg(not(any(target_os = "android", target_env = "ohos", target_os = "ios")))]
-    {
-        let _ = settings_json;
-        Ok(())
-    }
+platform_forward! {
+    /// 运行时更新音量平衡（ReplayGain）目标增益，平滑渐变不中断播放。
+    pub fn set_exclusive_volume_balance_gain(gain: f32) -> (), call(gain) fallback ()
 }
 
-/// 更新音效设置。
-pub fn set_exclusive_sound_effect(settings_json: String) -> Result<(), CoreError> {
-    #[cfg(target_os = "android")]
-    {
-        android_aaudio::set_exclusive_sound_effect(&settings_json)
-    }
-    #[cfg(target_env = "ohos")]
-    {
-        ohos_audio::set_exclusive_sound_effect(&settings_json)
-    }
-    #[cfg(target_os = "ios")]
-    {
-        coreaudio::set_exclusive_sound_effect(&settings_json)
-    }
-    #[cfg(not(any(target_os = "android", target_env = "ohos", target_os = "ios")))]
-    {
-        let _ = settings_json;
-        Ok(())
-    }
+platform_forward! {
+    /// 更新 EQ 设置。
+    pub fn set_exclusive_equalizer(settings_json: String) -> Result<(), CoreError>,
+        call(&settings_json) fallback Ok(())
 }
 
-/// 运行时切换 Bit-perfect 直出：开启时立即绕过响度/EQ/音效/音量；
-/// 关闭时恢复当前 DSP 链。格式协商（整数 vs 浮点）在启动时按初始值确定。
-pub fn set_exclusive_bit_perfect(enabled: bool) {
-    #[cfg(target_os = "android")]
-    {
-        android_aaudio::set_exclusive_bit_perfect(enabled);
-    }
-    #[cfg(target_env = "ohos")]
-    {
-        ohos_audio::set_exclusive_bit_perfect(enabled);
-    }
-    #[cfg(target_os = "ios")]
-    {
-        coreaudio::set_exclusive_bit_perfect(enabled);
-    }
-    #[cfg(not(any(target_os = "android", target_env = "ohos", target_os = "ios")))]
-    {
-        let _ = enabled;
-    }
+platform_forward! {
+    /// 更新音效设置。
+    pub fn set_exclusive_sound_effect(settings_json: String) -> Result<(), CoreError>,
+        call(&settings_json) fallback Ok(())
 }
 
-/// 运行时切换跳过静音（开关 + 阈值 dBFS + 保留时长 ms），不需要重启管线。
-pub fn set_exclusive_skip_silence(enabled: bool, threshold_db: f32, keep_ms: u32) {
-    #[cfg(target_os = "android")]
-    {
-        android_aaudio::set_exclusive_skip_silence(enabled, threshold_db, keep_ms);
-    }
-    #[cfg(target_env = "ohos")]
-    {
-        ohos_audio::set_exclusive_skip_silence(enabled, threshold_db, keep_ms);
-    }
-    #[cfg(target_os = "ios")]
-    {
-        coreaudio::set_exclusive_skip_silence(enabled, threshold_db, keep_ms);
-    }
-    #[cfg(not(any(target_os = "android", target_env = "ohos", target_os = "ios")))]
-    {
-        let _ = (enabled, threshold_db, keep_ms);
-    }
+platform_forward! {
+    /// 运行时切换 Bit-perfect 直出：开启时立即绕过响度/EQ/音效/音量；
+    /// 关闭时恢复当前 DSP 链。格式协商（整数 vs 浮点）在启动时按初始值确定。
+    pub fn set_exclusive_bit_perfect(enabled: bool) -> (), call(enabled) fallback ()
 }
 
-/// 预排下一首用于无缝拼接（格式不一致/准备失败时退回普通切歌）。
-pub fn set_exclusive_next(
-    path: String,
-    stream_cache_url: Option<String>,
-    stream_cache_headers_json: Option<String>,
-) {
-    #[cfg(target_os = "android")]
-    {
-        android_aaudio::set_exclusive_next(path, stream_cache_url, stream_cache_headers_json);
-    }
-    #[cfg(target_env = "ohos")]
-    {
-        ohos_audio::set_exclusive_next(path, stream_cache_url, stream_cache_headers_json);
-    }
-    #[cfg(target_os = "ios")]
-    {
-        coreaudio::set_exclusive_next(path, stream_cache_url, stream_cache_headers_json);
-    }
-    #[cfg(not(any(target_os = "android", target_env = "ohos", target_os = "ios")))]
-    {
-        let _ = (path, stream_cache_url, stream_cache_headers_json);
-    }
+platform_forward! {
+    /// 运行时切换跳过静音（开关 + 阈值 dBFS + 保留时长 ms），不需要重启管线。
+    pub fn set_exclusive_skip_silence(enabled: bool, threshold_db: f32, keep_ms: u32) -> (),
+        call(enabled, threshold_db, keep_ms) fallback ()
 }
 
-/// 取消预排。
-pub fn cancel_exclusive_next() {
-    #[cfg(target_os = "android")]
-    {
-        android_aaudio::cancel_exclusive_next();
-    }
-    #[cfg(target_env = "ohos")]
-    {
-        ohos_audio::cancel_exclusive_next();
-    }
-    #[cfg(target_os = "ios")]
-    {
-        coreaudio::cancel_exclusive_next();
-    }
+platform_forward! {
+    /// 预排下一首用于无缝拼接（格式不一致/准备失败时退回普通切歌）。
+    pub fn set_exclusive_next(
+        path: String,
+        stream_cache_url: Option<String>,
+        stream_cache_headers_json: Option<String>,
+    ) -> (),
+        call(path, stream_cache_url, stream_cache_headers_json) fallback ()
+}
+
+platform_forward! {
+    /// 取消预排。
+    pub fn cancel_exclusive_next() -> (), call() fallback ()
 }
 
 /// 取出并清空管线诊断（seek / 无缝拼接 / 交叉 / 跳过静音等关键事件）。
@@ -356,122 +223,34 @@ pub fn take_exclusive_pipeline_diag() -> String {
     }
 }
 
-/// 设置曲间交叉淡入淡出时长（毫秒，0 = 关闭）。
-pub fn set_exclusive_crossfade(ms: u32) {
-    #[cfg(target_os = "android")]
-    {
-        android_aaudio::set_exclusive_crossfade(ms);
-    }
-    #[cfg(target_env = "ohos")]
-    {
-        ohos_audio::set_exclusive_crossfade(ms);
-    }
-    #[cfg(target_os = "ios")]
-    {
-        coreaudio::set_exclusive_crossfade(ms);
-    }
-    #[cfg(not(any(target_os = "android", target_env = "ohos", target_os = "ios")))]
-    {
-        let _ = ms;
-    }
+platform_forward! {
+    /// 设置曲间交叉淡入淡出时长（毫秒，0 = 关闭）。
+    pub fn set_exclusive_crossfade(ms: u32) -> (), call(ms) fallback ()
 }
 
-/// 查询当前独占播放是否处于 Bit-perfect 直出状态。
-pub fn is_exclusive_bit_perfect() -> bool {
-    #[cfg(target_os = "android")]
-    {
-        android_aaudio::is_exclusive_bit_perfect()
-    }
-    #[cfg(target_env = "ohos")]
-    {
-        ohos_audio::is_exclusive_bit_perfect()
-    }
-    #[cfg(target_os = "ios")]
-    {
-        coreaudio::is_exclusive_bit_perfect()
-    }
-    #[cfg(not(any(target_os = "android", target_env = "ohos", target_os = "ios")))]
-    {
-        false
-    }
+platform_forward! {
+    /// 查询当前独占播放是否处于 Bit-perfect 直出状态。
+    pub fn is_exclusive_bit_perfect() -> bool, call() fallback false
 }
 
-/// 独占播放是否活跃。
-pub fn is_exclusive_active() -> bool {
-    #[cfg(target_os = "android")]
-    {
-        android_aaudio::is_exclusive_active()
-    }
-    #[cfg(target_env = "ohos")]
-    {
-        ohos_audio::is_exclusive_active()
-    }
-    #[cfg(target_os = "ios")]
-    {
-        coreaudio::is_exclusive_active()
-    }
-    #[cfg(not(any(target_os = "android", target_env = "ohos", target_os = "ios")))]
-    {
-        false
-    }
+platform_forward! {
+    /// 独占播放是否活跃。
+    pub fn is_exclusive_active() -> bool, call() fallback false
 }
 
-/// 获取当前播放位置（秒）。
-pub fn get_exclusive_position_secs() -> f64 {
-    #[cfg(target_os = "android")]
-    {
-        android_aaudio::get_exclusive_position_secs()
-    }
-    #[cfg(target_env = "ohos")]
-    {
-        ohos_audio::get_exclusive_position_secs()
-    }
-    #[cfg(target_os = "ios")]
-    {
-        coreaudio::get_exclusive_position_secs()
-    }
-    #[cfg(not(any(target_os = "android", target_env = "ohos", target_os = "ios")))]
-    {
-        0.0
-    }
+platform_forward! {
+    /// 获取当前播放位置（秒）。
+    pub fn get_exclusive_position_secs() -> f64, call() fallback 0.0
 }
 
-/// 获取当前播放采样率。
-pub fn get_exclusive_sample_rate() -> u32 {
-    #[cfg(target_os = "android")]
-    {
-        android_aaudio::get_exclusive_sample_rate()
-    }
-    #[cfg(target_env = "ohos")]
-    {
-        ohos_audio::get_exclusive_sample_rate()
-    }
-    #[cfg(target_os = "ios")]
-    {
-        coreaudio::get_exclusive_sample_rate()
-    }
-    #[cfg(not(any(target_os = "android", target_env = "ohos", target_os = "ios")))]
-    {
-        0
-    }
+platform_forward! {
+    /// 获取当前播放采样率。
+    pub fn get_exclusive_sample_rate() -> u32, call() fallback 0
 }
 
-/// 查询当前独占播放输出设备/格式信息（JSON），用于前端展示已选输出。
-pub fn get_exclusive_device_info() -> String {
-    #[cfg(target_os = "android")]
-    {
-        android_aaudio::get_exclusive_device_info()
-    }
-    #[cfg(target_env = "ohos")]
-    {
-        ohos_audio::get_exclusive_device_info()
-    }
-    #[cfg(target_os = "ios")]
-    {
-        coreaudio::get_exclusive_device_info()
-    }
-    #[cfg(not(any(target_os = "android", target_env = "ohos", target_os = "ios")))]
-    {
+platform_forward! {
+    /// 查询当前独占播放输出设备/格式信息（JSON），用于前端展示已选输出。
+    pub fn get_exclusive_device_info() -> String, call() fallback
         serde_json::json!({
             "active": false,
             "deviceName": "",
@@ -480,25 +259,9 @@ pub fn get_exclusive_device_info() -> String {
             "bitPerfect": false,
         })
         .to_string()
-    }
 }
 
-/// 获取当前声道数。
-pub fn get_exclusive_channels() -> u16 {
-    #[cfg(target_os = "android")]
-    {
-        android_aaudio::get_exclusive_channels()
-    }
-    #[cfg(target_env = "ohos")]
-    {
-        ohos_audio::get_exclusive_channels()
-    }
-    #[cfg(target_os = "ios")]
-    {
-        coreaudio::get_exclusive_channels()
-    }
-    #[cfg(not(any(target_os = "android", target_env = "ohos", target_os = "ios")))]
-    {
-        0
-    }
+platform_forward! {
+    /// 获取当前声道数。
+    pub fn get_exclusive_channels() -> u16, call() fallback 0
 }

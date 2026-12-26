@@ -3,7 +3,7 @@
 use super::*;
 use crate::error::CoreError;
 
-use crate::music::lx_search::size_formate;
+use crate::music::lx_search::{push_lx_type, size_formate};
 
 /// tx 榜单接口自带各档位体积（size128/size320/sizeflac），映射进声明供菜单在
 /// 真实体积探测关闭时显示；flac24bit 无体积字段，档位仍乐观声明。
@@ -25,12 +25,7 @@ fn tx_declared_types(s: &serde_json::Value) -> (Vec<LxTypeTuple>, HashMap<String
     let mut types = Vec::new();
     let mut lx_types = HashMap::new();
     for (quality, size) in sizes {
-        types.push(LxTypeTuple {
-            quality_type: quality.into(),
-            size: size.clone(),
-            hash: None,
-        });
-        lx_types.insert(quality.into(), LxTypeEntry { size, hash: None });
+        push_lx_type(&mut types, &mut lx_types, quality, size, None);
     }
     (types, lx_types)
 }

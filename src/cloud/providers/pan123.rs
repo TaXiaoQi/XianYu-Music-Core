@@ -27,6 +27,7 @@ use super::super::types::{
     direct_link_json, file_json, list_result_json, share_parse_json, CloudOut, CloudReq,
 };
 use super::super::{biz_err, pre_parse_share, require_cred};
+use crate::cloud::now_ms;
 use crate::http;
 
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
@@ -66,13 +67,6 @@ fn js_str(v: Option<&Value>, fallback: &str) -> String {
         Some(Value::Number(n)) => n.to_string(),
         _ => fallback.to_string(),
     }
-}
-
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
 }
 
 // ── CRC-32 路径签名（对齐 AList signPath，2024-09 起全接口强制）──────

@@ -135,6 +135,21 @@ pub struct LxTypeTuple {
     pub hash: Option<String>,
 }
 
+pub(crate) fn push_lx_type(
+    types: &mut Vec<LxTypeTuple>,
+    lx_types: &mut HashMap<String, LxTypeEntry>,
+    quality: &str,
+    size: Option<String>,
+    hash: Option<String>,
+) {
+    types.push(LxTypeTuple {
+        quality_type: quality.into(),
+        size: size.clone(),
+        hash: hash.clone(),
+    });
+    lx_types.insert(quality.into(), LxTypeEntry { size, hash });
+}
+
 struct SearchCacheEntry {
     items: Vec<LxSearchItem>,
     expires_at: Instant,

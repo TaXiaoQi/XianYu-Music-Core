@@ -36,13 +36,6 @@ const AUDIO_EXTS: &[&str] = &[
     "alac", "wv", "tak", "tta", "ac3", "dts",
 ];
 
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
-
 /// 我的网盘请求头（UA + Referer；cookie 非空才带，对齐 Dart _h）。
 fn h_headers(cookie: &str) -> Vec<(String, String)> {
     let mut h = vec![
@@ -691,5 +684,6 @@ fn extract_uid_vei(body: &str) -> Option<(String, String)> {
 
 #[path = "lanzou_share_ops.rs"]
 mod share_ops;
+use crate::cloud::now_ms;
 use share_ops::*;
 pub use share_ops::*;

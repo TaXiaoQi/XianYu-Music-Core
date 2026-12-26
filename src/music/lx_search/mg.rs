@@ -51,65 +51,14 @@ pub fn mg_filter_data(raw_data: &serde_json::Value) -> Vec<LxSearchItem> {
                 let size_val = if asize > 0.0 { asize } else { isize };
                 let size_str = size_formate(size_val);
 
-                match format_type {
-                    "PQ" => {
-                        types.push(LxTypeTuple {
-                            quality_type: "128k".into(),
-                            size: Some(size_str.clone()),
-                            hash: None,
-                        });
-                        lx_types.insert(
-                            "128k".into(),
-                            LxTypeEntry {
-                                size: Some(size_str),
-                                hash: None,
-                            },
-                        );
-                    }
-                    "HQ" => {
-                        types.push(LxTypeTuple {
-                            quality_type: "320k".into(),
-                            size: Some(size_str.clone()),
-                            hash: None,
-                        });
-                        lx_types.insert(
-                            "320k".into(),
-                            LxTypeEntry {
-                                size: Some(size_str),
-                                hash: None,
-                            },
-                        );
-                    }
-                    "SQ" => {
-                        types.push(LxTypeTuple {
-                            quality_type: "flac".into(),
-                            size: Some(size_str.clone()),
-                            hash: None,
-                        });
-                        lx_types.insert(
-                            "flac".into(),
-                            LxTypeEntry {
-                                size: Some(size_str),
-                                hash: None,
-                            },
-                        );
-                    }
-                    "ZQ24" => {
-                        types.push(LxTypeTuple {
-                            quality_type: "flac24bit".into(),
-                            size: Some(size_str.clone()),
-                            hash: None,
-                        });
-                        lx_types.insert(
-                            "flac24bit".into(),
-                            LxTypeEntry {
-                                size: Some(size_str),
-                                hash: None,
-                            },
-                        );
-                    }
-                    _ => {}
-                }
+                let quality = match format_type {
+                    "PQ" => "128k",
+                    "HQ" => "320k",
+                    "SQ" => "flac",
+                    "ZQ24" => "flac24bit",
+                    _ => continue,
+                };
+                push_lx_type(&mut types, &mut lx_types, quality, Some(size_str), None);
             }
         }
 

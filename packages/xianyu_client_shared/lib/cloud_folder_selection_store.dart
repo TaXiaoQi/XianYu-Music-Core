@@ -11,7 +11,6 @@ import 'json_safe.dart';
 import 'dart:convert';
 
 import 'package:collection/collection.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'client_hooks.dart';
 import 'secure_store.dart';
@@ -169,8 +168,7 @@ class CloudFolderSelectionStore {
   CloudFolderSelectionStore({CloudScanCacheStore? scanCacheStore})
     : _scanCacheStore = scanCacheStore ?? CloudScanCacheStore();
 
-  static final CloudFolderSelectionStore instance =
-      CloudFolderSelectionStore();
+  static final CloudFolderSelectionStore instance = CloudFolderSelectionStore();
 
   final CloudScanCacheStore _scanCacheStore;
 

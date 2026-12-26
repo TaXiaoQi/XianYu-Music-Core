@@ -10,6 +10,13 @@ pub fn md5_hex(input: &str) -> String {
     out
 }
 
+pub(crate) fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 /// 统一 SHA-1 小写 hex（云盘 139 密码摘要等共用；输入按 UTF-8 字节）。
 #[cfg(feature = "cloud_drive")]
 pub fn sha1_hex(input: &str) -> String {

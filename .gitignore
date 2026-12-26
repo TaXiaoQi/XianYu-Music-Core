@@ -11,3 +11,7 @@
 # 本地构建注入（百度 OAuth 密钥，永不入 git）
 .cargo/config.toml
 .idea/
+
+# Dart shared package local cache / lock
+packages/xianyu_client_shared/.dart_tool/
+packages/xianyu_client_shared/pubspec.lock

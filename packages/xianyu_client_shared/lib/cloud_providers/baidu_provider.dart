@@ -13,12 +13,11 @@ import 'dart:convert';
 
 import '../client_hooks.dart';
 import '../cloud_http.dart';
-import '../cloud_provider.dart';
 import '../cloud_remote.dart';
 import '../cloud_types.dart';
 import '../http_login_support.dart';
 
-class BaiduProvider extends CloudProvider {
+class BaiduProvider extends RustBridgeCloudProvider {
   BaiduProvider({super.credentialsStore});
 
   // 客户端不内置百度 OAuth 密钥：`client_secret` 打进二进制（无论源码常量、
@@ -312,37 +311,7 @@ code{background:#f2f2f2;border-radius:4px;padding:1px 5px;font-size:13px}
   // ── 业务（rust 桥转发）─────────────────────────────────
 
   @override
-  Future<bool> validate(Map<String, String> cred) =>
-      rustValidate(id, cred, credentialsStore: credentialsStore);
-
-  @override
-  Future<CloudListResult> listDir(
-    Map<String, String> cred,
-    String path, {
-    String? cursor,
-  }) => rustListDir(
-    id,
-    cred,
-    path,
-    cursor: cursor,
-    credentialsStore: credentialsStore,
-  );
-
-  @override
   bool get supportsSearch => true;
-
-  @override
-  Future<CloudListResult> searchFiles(
-    Map<String, String> cred,
-    String keyword, {
-    String? cursor,
-  }) => rustSearchFiles(
-    id,
-    cred,
-    keyword,
-    cursor: cursor,
-    credentialsStore: credentialsStore,
-  );
 
   @override
   Future<CloudShareParse> parseShareLink(String url, String? pwd) async {
@@ -356,18 +325,6 @@ code{background:#f2f2f2;border-radius:4px;padding:1px 5px;font-size:13px}
       credentialsStore: credentialsStore,
     );
   }
-
-  @override
-  Future<List<CloudFile>> transferShareFiles(
-    Map<String, String> cred,
-    CloudShareParse share,
-  ) => rustTransferShare(id, cred, share, credentialsStore: credentialsStore);
-
-  @override
-  Future<CloudDirectLink> getDirectLink(
-    Map<String, String> cred,
-    CloudFile file,
-  ) => rustDirectLink(id, cred, file, credentialsStore: credentialsStore);
 
   /// 分享列表/转存需要登录态；未绑定直接报。
   Future<Map<String, String>> _soleCredOrThrow() async {

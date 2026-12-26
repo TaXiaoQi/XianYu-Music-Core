@@ -29,65 +29,14 @@ fn kw_handle_result(raw_data: &serde_json::Value) -> Option<Vec<LxSearchItem>> {
             if let Some(caps) = re.captures(item_str) {
                 let bitrate = caps.get(2).map(|m| m.as_str()).unwrap_or("");
                 let size = caps.get(4).map(|m| m.as_str()).unwrap_or("").to_uppercase();
-                match bitrate {
-                    "4000" => {
-                        types.push(LxTypeTuple {
-                            quality_type: "flac24bit".into(),
-                            size: Some(size.clone()),
-                            hash: None,
-                        });
-                        lx_types.insert(
-                            "flac24bit".into(),
-                            LxTypeEntry {
-                                size: Some(size),
-                                hash: None,
-                            },
-                        );
-                    }
-                    "2000" => {
-                        types.push(LxTypeTuple {
-                            quality_type: "flac".into(),
-                            size: Some(size.clone()),
-                            hash: None,
-                        });
-                        lx_types.insert(
-                            "flac".into(),
-                            LxTypeEntry {
-                                size: Some(size),
-                                hash: None,
-                            },
-                        );
-                    }
-                    "320" => {
-                        types.push(LxTypeTuple {
-                            quality_type: "320k".into(),
-                            size: Some(size.clone()),
-                            hash: None,
-                        });
-                        lx_types.insert(
-                            "320k".into(),
-                            LxTypeEntry {
-                                size: Some(size),
-                                hash: None,
-                            },
-                        );
-                    }
-                    "128" => {
-                        types.push(LxTypeTuple {
-                            quality_type: "128k".into(),
-                            size: Some(size.clone()),
-                            hash: None,
-                        });
-                        lx_types.insert(
-                            "128k".into(),
-                            LxTypeEntry {
-                                size: Some(size),
-                                hash: None,
-                            },
-                        );
-                    }
-                    _ => {}
-                }
+                let quality = match bitrate {
+                    "4000" => "flac24bit",
+                    "2000" => "flac",
+                    "320" => "320k",
+                    "128" => "128k",
+                    _ => continue,
+                };
+                push_lx_type(&mut types, &mut lx_types, quality, Some(size), None);
             }
         }
         // 构建顺序为高→低（flac24bit→128k），反转为低→高（128k 在前），与前端展示一致

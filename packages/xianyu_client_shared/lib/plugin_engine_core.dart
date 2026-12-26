@@ -42,10 +42,7 @@ const List<String> pluginCapabilityPatternsFallback = [
   r'未开放平台',
 ];
 
-const List<String> pluginPlatformBannedPatternsFallback = [
-  r'不支持该平台',
-  r'未开放平台',
-];
+const List<String> pluginPlatformBannedPatternsFallback = [r'不支持该平台', r'未开放平台'];
 
 const List<String> pluginDeterministicFailurePatternsFallback = [
   r'block\s*ip',
@@ -93,14 +90,12 @@ bool matchPluginErrorPatterns(
   return false;
 }
 
-bool isPluginSongLevelError(
-  String message, {
-  List<String>? patterns,
-}) => matchPluginErrorPatterns(
-  message,
-  patterns,
-  pluginSongLevelErrorPatternsFallback,
-);
+bool isPluginSongLevelError(String message, {List<String>? patterns}) =>
+    matchPluginErrorPatterns(
+      message,
+      patterns,
+      pluginSongLevelErrorPatternsFallback,
+    );
 
 /// 插件失败策略：鉴权熔断、能力缺失与确定性失败负缓存。
 class PluginEngineCircuit {
@@ -114,7 +109,8 @@ class PluginEngineCircuit {
   final Map<String, DateTime> deterministicBannedUntil = {};
   final Map<String, DateTime> capabilityBannedUntil = {};
 
-  static Duration banTtlFor(int streak) => pluginFailureAuthBanTtlForStreak(streak);
+  static Duration banTtlFor(int streak) =>
+      pluginFailureAuthBanTtlForStreak(streak);
 
   List<String>? _corePatterns(String kind) {
     try {
@@ -124,9 +120,6 @@ class PluginEngineCircuit {
       return null;
     }
   }
-
-  List<String> _patterns(String kind, List<String> fallback) =>
-      _corePatterns(kind) ?? fallback;
 
   bool isAuthFailureMessage(String msg) => matchPluginErrorPatterns(
     msg,
@@ -293,10 +286,7 @@ Future<dynamic> runPluginLxRequest({
   if (!source.enabled) return null;
   final info = await ensureLoaded();
   if (info == null) {
-    sharedLogWarn(
-      'plugin',
-      '[lxRequest] ${source.name}/$action 跳过：插件未加载或未启用',
-    );
+    sharedLogWarn('plugin', '[lxRequest] ${source.name}/$action 跳过：插件未加载或未启用');
     return null;
   }
   final platformKey = (data['source'] ?? '').toString();
@@ -422,11 +412,7 @@ bool pluginScriptIsAnime(String script) =>
 /// Baka V2 插件首行标记判定。
 /// [exact] 为 true 时按首行精确相等（Watch 既有语义，允许 BOM/\r）；
 /// 否则按正则匹配（Mobile 语义，支持服务端下发 bakaV2Marker 正则）。
-bool pluginScriptIsBakaV2(
-  String script, {
-  String? marker,
-  bool exact = false,
-}) {
+bool pluginScriptIsBakaV2(String script, {String? marker, bool exact = false}) {
   final m = (marker ?? '').trim();
   if (exact) {
     final body = script.startsWith('\uFEFF') ? script.substring(1) : script;
@@ -631,7 +617,11 @@ Future<ResolvedMediaUrl?> resolvePluginMusicFreeMediaUrl({
   required Set<String> declaredKeys,
   required String preferred,
   required String fallback,
-  required List<String> Function(String preferred, String fallback, Set<String> declaredKeys)
+  required List<String> Function(
+    String preferred,
+    String fallback,
+    Set<String> declaredKeys,
+  )
   qualityCandidates,
   required Future<List<String>> Function(
     String preferred,
@@ -647,11 +637,7 @@ Future<ResolvedMediaUrl?> resolvePluginMusicFreeMediaUrl({
   final musicItem = buildMusicItem();
   Future<dynamic> callWithRetry(String q) async {
     try {
-      return await call(
-        pluginName,
-        'getMediaSource',
-        [musicItem, q],
-      );
+      return await call(pluginName, 'getMediaSource', [musicItem, q]);
     } catch (e) {
       final msg = e is PluginEngineException ? e.message : e.toString();
       if (isUnsupportedQualityError(msg)) rethrow;

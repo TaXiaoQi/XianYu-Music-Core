@@ -49,13 +49,6 @@ const REFRESH_WINDOW_MS: i64 = 15 * 24 * 60 * 60 * 1000;
 /// 直链 TTL 30 分钟。
 const DIRECT_TTL_MS: i64 = 30 * 60 * 1000;
 
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
-
 /// 播放器取流 UA（分享直链响应头用）。
 const STREAM_UA: &str = UA;
 
@@ -718,5 +711,6 @@ async fn share_direct_link(req: &CloudReq) -> Result<CloudOut, (i32, String)> {
 
 #[path = "mobile139_share_ops.rs"]
 mod share_ops;
+use crate::cloud::now_ms;
 use share_ops::*;
 pub use share_ops::*;

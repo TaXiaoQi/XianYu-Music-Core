@@ -5,7 +5,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'client_hooks.dart';
 import 'json_safe.dart';
-import 'plugin_models.dart';
 
 class PluginUserVar {
   final String name;
