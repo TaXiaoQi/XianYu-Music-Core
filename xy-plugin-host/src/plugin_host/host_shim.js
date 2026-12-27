@@ -2306,10 +2306,21 @@
         }
         return baka2Utf8ToHex(data);
       },
-      decompress: function (algo, hex) {
-        var method = String(algo || '').toLowerCase();
-        if (method !== 'zlib' && method !== 'gzip' && method !== 'raw' && method !== 'deflate') {
-          throw new Error('sdk.bytes.decompress: 不支持 ' + algo);
+      decompress: function (a, b) {
+        // 对称兼容两种生态签名：规范 (algo, hex) 与常见插件写法 (hex, algo)（与上方 decode 对齐）
+        var isAlgo = function (s) { return s === 'zlib' || s === 'gzip' || s === 'raw' || s === 'deflate'; };
+        var method = '';
+        var hex = '';
+        var s0 = String(a == null ? '' : a).toLowerCase();
+        var s1 = String(b == null ? '' : b).toLowerCase();
+        if (isAlgo(s0)) {
+          method = s0;
+          hex = b == null ? '' : String(b);
+        } else if (isAlgo(s1)) {
+          method = s1;
+          hex = a == null ? '' : String(a);
+        } else {
+          throw new Error('sdk.bytes.decompress: 不支持算法 ' + (a || b || ''));
         }
         var b64in = baka2HexToBase64(hex);
         var b64out = __xyNativeInflate(method === 'deflate' ? 'raw' : method, b64in);
