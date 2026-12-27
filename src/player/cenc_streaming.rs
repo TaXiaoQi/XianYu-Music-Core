@@ -39,6 +39,7 @@ pub fn parse_cenc_metadata(data: &[u8], cek: &[u8]) -> Result<Option<CencMetadat
 
     let mut samples = Vec::new();
     let mut enca_patch_offset: Option<u64> = None;
+    let mut enca_patch_bytes = *b"mp4a";
 
     for trak in find_child_boxes(data, &moov, b"trak") {
         let mdia = match find_child_box(data, &trak, b"mdia") {
@@ -133,8 +134,9 @@ pub fn parse_cenc_metadata(data: &[u8], cek: &[u8]) -> Result<Option<CencMetadat
             });
         }
 
-        // 记录 enca 类型字段的文件偏移（用于 reader 中虚拟补丁为 mp4a）
+        // 记录 enca 类型字段的文件偏移与还原目标 fourcc（frma 原格式，默认 mp4a）
         enca_patch_offset = Some(entry.start as u64 + 4);
+        enca_patch_bytes = entry_patch_fourcc(data, &entry);
     }
 
     if samples.is_empty() {
@@ -145,6 +147,7 @@ pub fn parse_cenc_metadata(data: &[u8], cek: &[u8]) -> Result<Option<CencMetadat
     Ok(Some(CencMetadata {
         samples,
         enca_patch_offset: enca_patch_offset.unwrap_or(0),
+        enca_patch_bytes,
     }))
 }
 
@@ -153,8 +156,10 @@ pub fn parse_cenc_metadata(data: &[u8], cek: &[u8]) -> Result<Option<CencMetadat
 pub struct CencMetadata {
     /// 所有加密样本的偏移/大小/IV，按文件偏移排序
     pub samples: Vec<CencSampleInfo>,
-    /// enca 类型字段在文件中的绝对偏移（reader 读取时虚拟替换为 mp4a）
+    /// enca 类型字段在文件中的绝对偏移（reader 读取时虚拟替换为 enca_patch_bytes）
     pub enca_patch_offset: u64,
+    /// 解密后样本条目应还原的原格式 fourcc（来自 sinf/frma，默认 mp4a）
+    pub enca_patch_bytes: [u8; 4],
 }
 
 /// 以 keystream 偏移 ks_offset（自 sample 起点计的加密字节序号）对 data 做 AES-CTR 异或
@@ -250,7 +255,7 @@ pub(super) fn decrypt_range_in_sample(
     }
 }
 
-/// 流式 CENC 解密 Reader：包装 StreamingTempFileReader，在读取时按样本解密 + 虚拟 enca→mp4a 补丁。
+/// 流式 CENC 解密 Reader：包装 StreamingTempFileReader，在读取时按样本解密 + 虚拟 enca→原格式补丁。
 ///
 /// 仅当 moov 盒位于文件头部（parse_cenc_metadata 成功）时可用。
 /// 若 moov 在文件尾部，必须回退到整文件就地解密。
@@ -259,6 +264,7 @@ pub struct CencDecryptReader<R: Read + Seek> {
     cek: Vec<u8>,
     samples: Vec<CencSampleInfo>,
     enca_patch_offset: u64,
+    enca_patch_bytes: [u8; 4],
     pos: u64,
 }
 
@@ -269,6 +275,7 @@ impl<R: Read + Seek> CencDecryptReader<R> {
             cek,
             samples: metadata.samples,
             enca_patch_offset: metadata.enca_patch_offset,
+            enca_patch_bytes: metadata.enca_patch_bytes,
             pos: 0,
         }
     }
@@ -284,13 +291,13 @@ impl<R: Read + Seek> Read for CencDecryptReader<R> {
         let read_start = self.pos;
         let read_end = self.pos + n as u64;
 
-        // 虚拟 enca → mp4a 补丁：在读取到 stsd 中 enca 类型字段时替换字节
+        // 虚拟 enca → 原格式（frma）补丁：在读取到 stsd 中 enca 类型字段时替换字节
         let patch_start = self.enca_patch_offset;
         let patch_end = patch_start + 4;
         if patch_start < read_end && patch_end > read_start {
             let buf_off = patch_start.saturating_sub(read_start) as usize;
             let patch_len = (4_usize).min(n.saturating_sub(buf_off));
-            let patch = b"mp4a";
+            let patch = &self.enca_patch_bytes;
             for i in 0..patch_len {
                 buf[buf_off + i] = patch[i];
             }

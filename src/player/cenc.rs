@@ -328,6 +328,37 @@ fn parse_tenc(data: &[u8], entry: &BoxInfo) -> Option<TencInfo> {
     None
 }
 
+/// 读取 enca 样本条目的原始格式 fourcc（sinf > frma），缺失或非法时回退 mp4a。
+///
+/// CENC 加密的音轨不一定是 AAC：例如 FLAC 无损轨被封装为 enca 且 frma 为 fLaC。
+/// 解密后必须把样本条目类型还原为 frma 声明的原格式，否则解码器会把 FLAC 帧当作 AAC 解码。
+fn entry_patch_fourcc(data: &[u8], entry: &BoxInfo) -> [u8; 4] {
+    let mut off = entry.data_start + 28;
+    while off + 8 <= entry.data_end {
+        let child = match read_box_header(data, off) {
+            Some(c) => c,
+            None => break,
+        };
+        if child.is(b"sinf") {
+            if let Some(frma) = find_child_box(data, &child, b"frma") {
+                if frma.data_end.saturating_sub(frma.data_start) >= 4 {
+                    let tag = [
+                        data[frma.data_start],
+                        data[frma.data_start + 1],
+                        data[frma.data_start + 2],
+                        data[frma.data_start + 3],
+                    ];
+                    if tag.iter().all(|b| (0x20..=0x7e).contains(b)) {
+                        return tag;
+                    }
+                }
+            }
+        }
+        off = child.data_end;
+    }
+    *b"mp4a"
+}
+
 fn read_tenc_from_sinf(data: &[u8], sinf: &BoxInfo) -> Option<TencInfo> {
     // tenc 通常在 schi 内：sinf > schi > tenc
     if let Some(schi) = find_child_box(data, sinf, b"schi") {
@@ -574,8 +605,9 @@ pub fn decrypt_cenc_in_place(data: &mut [u8], cek: &[u8]) -> Result<bool, CoreEr
             );
         }
 
-        // 将 enca 补丁为 mp4a
-        data[entry.start + 4..entry.start + 8].copy_from_slice(b"mp4a");
+        // 将 enca 补丁为原格式（sinf/frma，默认 mp4a）
+        let patch_fourcc = entry_patch_fourcc(data, &entry);
+        data[entry.start + 4..entry.start + 8].copy_from_slice(&patch_fourcc);
         decrypted_any = true;
     }
 

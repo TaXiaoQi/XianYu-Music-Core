@@ -290,3 +290,32 @@ fn test_decrypt_non_cenc_noop() {
     assert!(!decrypted);
     assert_eq!(file, before);
 }
+
+#[test]
+fn test_entry_patch_fourcc_from_frma() {
+    let build_entry = |frma_payload: Option<&[u8]>| {
+        let mut sinf_payload = Vec::new();
+        if let Some(p) = frma_payload {
+            sinf_payload.extend_from_slice(&make_box(b"frma", p));
+        }
+        let mut entry_payload = vec![0u8; 28];
+        entry_payload.extend_from_slice(&make_box(b"sinf", &sinf_payload));
+        make_box(b"enca", &entry_payload)
+    };
+
+    let flac_entry = build_entry(Some(b"fLaC"));
+    let info = read_box_header(&flac_entry, 0).unwrap();
+    assert_eq!(entry_patch_fourcc(&flac_entry, &info), *b"fLaC");
+
+    let aac_entry = build_entry(Some(b"mp4a"));
+    let info_aac = read_box_header(&aac_entry, 0).unwrap();
+    assert_eq!(entry_patch_fourcc(&aac_entry, &info_aac), *b"mp4a");
+
+    let no_frma = build_entry(None);
+    let info_none = read_box_header(&no_frma, 0).unwrap();
+    assert_eq!(entry_patch_fourcc(&no_frma, &info_none), *b"mp4a");
+
+    let bad_frma = build_entry(Some(&[0x00, 0x01, 0x02, 0x03]));
+    let info_bad = read_box_header(&bad_frma, 0).unwrap();
+    assert_eq!(entry_patch_fourcc(&bad_frma, &info_bad), *b"mp4a");
+}
