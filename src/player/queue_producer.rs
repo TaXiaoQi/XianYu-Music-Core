@@ -165,10 +165,9 @@ impl QueueProducer {
             match self.cur.produce(want) {
                 Some(a) if !a.is_empty() => a,
                 _ => {
-                    // A 比交叉窗更早结束：把下一首放回槽里，让拼接路径正常接上
-                    if let (Some(p), Ok(mut g)) = (self.mixing.take(), self.slot.lock()) {
-                        *g = Some(p);
-                    }
+                    // A 比交叉窗更早结束：下一首此时已被交叉消费过一段，必须
+                    // 归零回起点再放回槽里（失败则丢弃，绝不把半截源交回拼接路径）
+                    self.recycle_mixing();
                     return None;
                 }
             }
@@ -270,6 +269,25 @@ impl QueueProducer {
             None => false,
         }
     }
+
+    /// 中止进行中的交叉：已取出的下一首可能已被消费过开头若干帧，先归零
+    /// 回起点才允许退回槽位；归零失败或槽位已被更新的预排占用时直接丢弃。
+    fn recycle_mixing(&mut self) {
+        self.crossfade_total = 0;
+        self.crossfade_done = 0;
+        self.mix_carry.clear();
+        let Some(mut p) = self.mixing.take() else {
+            return;
+        };
+        if p.producer.try_seek(Duration::ZERO).is_err() {
+            return;
+        }
+        if let Ok(mut g) = self.slot.lock() {
+            if g.is_none() {
+                *g = Some(p);
+            }
+        }
+    }
 }
 
 impl BlockProducer for QueueProducer {
@@ -303,18 +321,10 @@ impl BlockProducer for QueueProducer {
     }
 
     fn try_seek(&mut self, pos: Duration) -> Result<(), CoreError> {
-        // 交叉途中 seek：用户跳走了，进行中的交叉没有意义——中止它，并把已经
-        // 取出的下一首退回槽里（等新位置播完照常拼接）。
-        if let Some(p) = self.mixing.take() {
-            if let Ok(mut g) = self.slot.lock() {
-                if g.is_none() {
-                    *g = Some(p);
-                }
-            }
-            self.crossfade_total = 0;
-            self.crossfade_done = 0;
-            self.mix_carry.clear();
-        }
+        // 交叉途中 seek：用户跳走了，进行中的交叉没有意义——中止它；下一首
+        // 已消耗过开头若干帧，必须归零回起点后才能退回槽位（否则之后拼接
+        // 会从半截开始，丢开头）。归零失败/槽位有更新预排时直接丢弃。
+        self.recycle_mixing();
         // 帧计数跟着跳到新位置：否则向后 seek 后尾段判定仍以为「快播完了」，
         // 会立刻又进入交叉。
         self.frames_emitted = (pos.as_millis() as u64 * self.sample_rate as u64) / 1000;

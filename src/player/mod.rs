@@ -3,6 +3,7 @@ pub mod buffered_source;
 pub mod cenc;
 pub mod channel_downmix;
 pub mod commands;
+pub mod control_util;
 pub use crate::audio_codec::dsd_dop;
 pub mod equalizer;
 pub mod http_source;

@@ -25,10 +25,10 @@ use crate::error::CoreError;
 use std::collections::VecDeque;
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// 每个样本块的样本数。1024 样本 ≈ 11.6ms @ 44100Hz 立体声。
 /// 较大块降低通道开销，较小块降低起播延迟与 seek 排空代价。
@@ -81,16 +81,16 @@ fn elevate_thread_priority() { /* 平台占位 */
 enum Command {
     // 生产者命令
     /// 跳转到指定位置
-    Seek(Duration),
+    Seek { pos: Duration, id: u64 },
     /// 停止并退出
     Stop,
 }
 
 /// seek 执行结果回执。
-enum SeekAck {
-    // 定位应答
-    Ok,
-    Failed,
+struct SeekAck {
+    /// 对应的 Seek 请求序号（丢弃超时后迟到的旧回执）。
+    id: u64,
+    ok: bool,
 }
 
 /// 解码缓冲监控状态（由 BufferedSource 的消费/生产线程维护，播放线程只读）。
@@ -147,6 +147,10 @@ pub struct BufferedSource<P> {
     sample_rx: Receiver<Vec<f32>>,
     cmd_tx: SyncSender<Command>,
     ack_rx: Receiver<SeekAck>,
+    /// 停止标志：Drop 或外部会话取消时置位，生产者循环与流缓存读取都可感知。
+    stop_flag: Arc<AtomicBool>,
+    /// 递增的 seek 请求序号。
+    seek_seq: u64,
     sample_rate: u32,
     channels: u16,
     total_duration: Option<Duration>,
@@ -191,21 +195,42 @@ where
         total_duration: Option<Duration>,
         monitor: Option<Arc<BufferedMonitor>>,
     ) -> Self {
-        // 命令通道：音频线程 → 后台线程。容量 8 足以容纳突发 seek。
-        let (cmd_tx, cmd_rx) = mpsc::sync_channel::<Command>(8);
+        Self::new_tracked_with_abort(
+            producer,
+            sample_rate,
+            channels,
+            total_duration,
+            monitor,
+            Arc::new(AtomicBool::new(false)),
+        )
+    }
+
+    /// 同 [`Self::new_tracked`]，但复用外部会话的取消标志作为停止信号：
+    /// 控制面置位后生产者循环/阻塞读取立即退出，不必等 Drop 或命令通道。
+    pub fn new_tracked_with_abort(
+        producer: P,
+        sample_rate: u32,
+        channels: u16,
+        total_duration: Option<Duration>,
+        monitor: Option<Arc<BufferedMonitor>>,
+        abort: Arc<AtomicBool>,
+    ) -> Self {
+        // 命令通道：音频线程 → 后台线程。容量 16 容纳突发 seek。
+        let (cmd_tx, cmd_rx) = mpsc::sync_channel::<Command>(16);
         // 样本块通道：后台线程 → 音频线程。有界，提供背压。
         let (sample_tx, sample_rx) = mpsc::sync_channel::<Vec<f32>>(CHANNEL_BLOCKS);
-        // seek 回执通道：后台线程 → 音频线程。
-        let (ack_tx, ack_rx) = mpsc::channel::<SeekAck>();
+        // seek 回执通道：后台线程 → 音频线程。有界 + try_send 回执，生产者绝不因回执阻塞。
+        let (ack_tx, ack_rx) = mpsc::sync_channel::<SeekAck>(16);
 
-        // 停止标志：Drop 时置位，后台线程在退避 sleep 中也能及时退出。
-        let stop_flag = Arc::new(AtomicBool::new(false));
+        // 停止标志：Drop / 会话取消时置位，后台线程在退避 sleep 与阻塞读取中都能及时退出。
+        let stop_flag = abort;
         let stop_flag_clone = stop_flag.clone();
         let monitor_clone = monitor.clone();
 
         let thread_handle = thread::Builder::new()
             .name("xy-buffered-source".to_string())
             .spawn(move || {
+                crate::player::stream_cache::set_thread_reader_abort(stop_flag_clone.clone());
                 // panic 捕获：生产者静默死亡会被音频侧当成自然 EOF，先留痕
                 let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     producer_loop(
@@ -227,6 +252,8 @@ where
             sample_rx,
             cmd_tx,
             ack_rx,
+            stop_flag,
+            seek_seq: 0,
             sample_rate,
             channels,
             total_duration,
@@ -247,21 +274,35 @@ where
     /// - 超时：保留空 current_block，next_block() 用静音兜底（罕见，仅极端慢启动）。
     fn prefill_one_block(&mut self) {
         const PREFILL_TIMEOUT: Duration = Duration::from_millis(500);
-        match self.sample_rx.recv_timeout(PREFILL_TIMEOUT) {
-            Ok(block) => {
-                self.set_starvation(false);
-                if block.is_empty() {
-                    self.exhausted = true;
-                } else {
-                    self.current_block = block.into_iter().collect();
-                }
+        let deadline = Instant::now() + PREFILL_TIMEOUT;
+        loop {
+            if self.stop_flag.load(Ordering::Relaxed) {
+                return;
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
                 // 超时保留空 current_block，next_block() 会用静音兜底
+                return;
             }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                // 后台线程已退出（空源）→ 标记耗尽
-                self.exhausted = true;
+            match self
+                .sample_rx
+                .recv_timeout(remaining.min(Duration::from_millis(25)))
+            {
+                Ok(block) => {
+                    self.set_starvation(false);
+                    if block.is_empty() {
+                        self.exhausted = true;
+                    } else {
+                        self.current_block = block.into_iter().collect();
+                    }
+                    return;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    // 后台线程已退出（空源）→ 标记耗尽
+                    self.exhausted = true;
+                    return;
+                }
             }
         }
     }
@@ -326,20 +367,58 @@ where
 
     /// 块级 seek：同步 rendezvous（发命令 → 等后台完成 → 排空陈旧样本 → 预填充首块）。
     pub fn try_seek(&mut self, pos: Duration) -> Result<(), CoreError> {
-        if self.cmd_tx.send(Command::Seek(pos)).is_err() {
-            return Err(CoreError::from("BufferedSource 后台线程已退出".to_string()));
+        if self.stop_flag.load(Ordering::Relaxed) {
+            return Err(CoreError::from("BufferedSource 已停止".to_string()));
         }
-
-        // 等待后台 seek 完成（最长 2s，网络流 seek 可能较慢）
-        match self.ack_rx.recv_timeout(Duration::from_secs(2)) {
-            Ok(SeekAck::Ok) => {}
-            Ok(SeekAck::Failed) => {
-                return Err(match take_last_seek_error() {
-                    Some(e) => CoreError::from(format!("生产者 seek 失败: {e}")),
-                    None => CoreError::from("生产者 seek 失败".to_string()),
-                });
+        self.seek_seq = self.seek_seq.wrapping_add(1).max(1);
+        let id = self.seek_seq;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut cmd = Command::Seek { pos, id };
+        // 非阻塞发送：命令通道满时带截止时间等待，同时感知停止标志
+        loop {
+            match self.cmd_tx.try_send(cmd) {
+                Ok(()) => break,
+                Err(TrySendError::Full(c)) => {
+                    cmd = c;
+                    if self.stop_flag.load(Ordering::Relaxed) {
+                        return Err(CoreError::from("BufferedSource 已停止".to_string()));
+                    }
+                    if Instant::now() >= deadline {
+                        return Err(CoreError::from("发送 seek 命令超时(2s)".to_string()));
+                    }
+                    thread::sleep(Duration::from_millis(2));
+                }
+                Err(TrySendError::Disconnected(_)) => {
+                    return Err(CoreError::from("BufferedSource 后台线程已退出".to_string()));
+                }
             }
-            Err(_) => return Err(CoreError::from("生产者 seek 超时(2s)".to_string())),
+        }
+        // 等待与本次 id 匹配的回执（超时 seek 的迟到旧回执按 id 丢弃）
+        let ok = loop {
+            if self.stop_flag.load(Ordering::Relaxed) {
+                return Err(CoreError::from("生产者 seek 已取消".to_string()));
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(CoreError::from("生产者 seek 超时(2s)".to_string()));
+            }
+            match self
+                .ack_rx
+                .recv_timeout(remaining.min(Duration::from_millis(50)))
+            {
+                Ok(ack) if ack.id == id => break ack.ok,
+                Ok(_) => continue,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(CoreError::from("BufferedSource 后台线程已退出".to_string()));
+                }
+            }
+        };
+        if !ok {
+            return Err(match take_last_seek_error() {
+                Some(e) => CoreError::from(format!("生产者 seek 失败: {e}")),
+                None => CoreError::from("生产者 seek 失败".to_string()),
+            });
         }
 
         // 排空通道中 seek 前的陈旧样本块
@@ -391,7 +470,7 @@ fn producer_loop<P: BlockProducer + Send>(
     mut producer: P,
     cmd_rx: Receiver<Command>,
     sample_tx: SyncSender<Vec<f32>>,
-    ack_tx: std::sync::mpsc::Sender<SeekAck>,
+    ack_tx: SyncSender<SeekAck>,
     stop_flag: Arc<AtomicBool>,
     monitor: Option<Arc<BufferedMonitor>>,
 ) {
@@ -399,6 +478,20 @@ fn producer_loop<P: BlockProducer + Send>(
     elevate_thread_priority();
 
     let mut eof = false;
+    let handle_seek = |producer: &mut P, pos: Duration, id: u64| {
+        if stop_flag.load(Ordering::Relaxed) {
+            return;
+        }
+        let ok = match producer.try_seek(pos) {
+            Ok(()) => true,
+            Err(e) => {
+                record_seek_error(&e);
+                false
+            }
+        };
+        // 回执非阻塞：消费者超时丢弃或回执通道满都不会卡住生产者
+        let _ = ack_tx.try_send(SeekAck { id, ok });
+    };
 
     loop {
         // 1. 检查停止标志（Drop 触发，退避 sleep 中也能及时退出）
@@ -406,38 +499,24 @@ fn producer_loop<P: BlockProducer + Send>(
             return;
         }
 
-        // 2. 非阻塞检查命令（优先处理 seek/stop）
-        match cmd_rx.try_recv() {
-            Ok(Command::Stop) => return,
-            Ok(Command::Seek(pos)) => {
-                let ack = match producer.try_seek(pos) {
-                    Ok(()) => SeekAck::Ok,
-                    Err(e) => {
-                        record_seek_error(&e);
-                        SeekAck::Failed
-                    }
-                };
-                let _ = ack_tx.send(ack);
+        // 2. 非阻塞检查命令（Stop 优先；多个 Seek 合并取最新一条）
+        match drain_commands(&cmd_rx) {
+            CommandBatch::Stop => return,
+            CommandBatch::Seek(pos, id) => {
+                handle_seek(&mut producer, pos, id);
                 // seek 后重置 EOF，恢复生产
                 eof = false;
                 continue;
             }
-            Err(mpsc::TryRecvError::Empty) => {}
-            Err(mpsc::TryRecvError::Disconnected) => return,
+            CommandBatch::None => {}
         }
 
         // 3. EOF 后只等命令（不生产）
         if eof {
             match cmd_rx.recv_timeout(BACKOFF) {
                 Ok(Command::Stop) => return,
-                Ok(Command::Seek(pos)) => {
-                    let _ = ack_tx.send(match producer.try_seek(pos) {
-                        Ok(()) => SeekAck::Ok,
-                        Err(e) => {
-                            record_seek_error(&e);
-                            SeekAck::Failed
-                        }
-                    });
+                Ok(Command::Seek { pos, id }) => {
+                    handle_seek(&mut producer, pos, id);
                     eof = false;
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -469,14 +548,8 @@ fn producer_loop<P: BlockProducer + Send>(
                 // 命令优先：seek 期间不应继续推旧样本
                 match cmd_rx.try_recv() {
                     Ok(Command::Stop) => return,
-                    Ok(Command::Seek(pos)) => {
-                        let _ = ack_tx.send(match producer.try_seek(pos) {
-                            Ok(()) => SeekAck::Ok,
-                            Err(e) => {
-                                record_seek_error(&e);
-                                SeekAck::Failed
-                            }
-                        });
+                    Ok(Command::Seek { pos, id }) => {
+                        handle_seek(&mut producer, pos, id);
                         eof = false;
                         // 丢弃当前块（seek 前的陈旧数据）
                         break;
@@ -511,12 +584,43 @@ fn producer_loop<P: BlockProducer + Send>(
 
 impl<P> Drop for BufferedSource<P> {
     fn drop(&mut self) {
-        // 通知后台线程停止。即使通道已满也能放入命令（命令通道容量 8）。
+        // 先置停止标志：生产者循环、阻塞读与 seek 等待都能立即感知并退出。
+        self.stop_flag.store(true, Ordering::SeqCst);
+        // 再补一条 Stop 命令（通道可能满，尽力而为）
         let _ = self.cmd_tx.try_send(Command::Stop);
-        // take 句柄并 join，确保线程干净退出（最长等一个 BLOCK 周期 + BACKOFF）
+        // 有界等待线程退出，超时 detach，绝不在 Drop 里无界 join。
         if let Some(handle) = self.thread_handle.take() {
-            let _ = handle.join();
+            let deadline = Instant::now() + Duration::from_millis(300);
+            while !handle.is_finished() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(2));
+            }
+            if handle.is_finished() {
+                let _ = handle.join();
+            }
         }
+    }
+}
+
+/// 批量非阻塞收命令的结果：Stop 优先，多个 Seek 只保留最新一条。
+enum CommandBatch {
+    None,
+    Stop,
+    Seek(Duration, u64),
+}
+
+fn drain_commands(rx: &Receiver<Command>) -> CommandBatch {
+    let mut latest: Option<(Duration, u64)> = None;
+    for _ in 0..64 {
+        match rx.try_recv() {
+            Ok(Command::Stop) => return CommandBatch::Stop,
+            Ok(Command::Seek { pos, id }) => latest = Some((pos, id)),
+            Err(mpsc::TryRecvError::Empty) => break,
+            Err(mpsc::TryRecvError::Disconnected) => return CommandBatch::Stop,
+        }
+    }
+    match latest {
+        Some((pos, id)) => CommandBatch::Seek(pos, id),
+        None => CommandBatch::None,
     }
 }
 

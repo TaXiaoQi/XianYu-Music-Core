@@ -139,7 +139,8 @@ unsafe extern "C" fn on_write_data(
     let dst = audio_data as *mut u8;
     let want = audio_data_size as usize;
     let mut copied = 0usize;
-    if let Ok(mut ring) = shared.ring.lock() {
+    // 实时音频回调里绝不阻塞等锁：拿不到锁当帧补零（欠载），避免优先级反转与爆音。
+    if let Ok(mut ring) = shared.ring.try_lock() {
         let take = want.min(ring.buf.len());
         if take > 0 {
             let (a, b) = ring.buf.as_slices();
@@ -174,7 +175,9 @@ pub(super) fn run_ohos_playback(
     bit_perfect: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
     last_error: Arc<Mutex<Option<String>>>,
+    abort: Arc<AtomicBool>,
 ) {
+    crate::player::stream_cache::set_thread_reader_abort(abort.clone());
     // 诊断残留清零：上一会话的死因注解不得泄入本会话
     reset_pipeline_diag();
 
@@ -288,11 +291,13 @@ pub(super) fn run_ohos_playback(
         transition.clone(),
     );
     let crossfade_ms = producer.crossfade_handle();
-    let mut buffered = BufferedSource::new(
+    let mut buffered = BufferedSource::new_tracked_with_abort(
         producer,
         source_sample_rate,
         source_channels,
         total_duration,
+        None,
+        abort.clone(),
     );
 
     // 4. 跳到起始位置
@@ -415,12 +420,28 @@ pub(super) fn run_ohos_playback(
             String::new()
         }
     );
-    let _ = init_tx.send(Ok((
-        device_name,
-        stream_sample_rate,
-        stream_channels,
-        if usb_mode { Some(shared.clone()) } else { None },
-    )));
+    if init_tx
+        .send(Ok((
+            device_name,
+            stream_sample_rate,
+            stream_channels,
+            if usb_mode { Some(shared.clone()) } else { None },
+        )))
+        .is_err()
+    {
+        // 调用方已放弃等待（初始化超时/被替换）：不进入播放循环，直接释放渲染流
+        running.store(false, Ordering::Relaxed);
+        if !usb_mode {
+            // SAFETY: renderer 来自 OH_AudioStreamBuilder_GenerateRenderer 且尚未释放。
+            unsafe {
+                if renderer_started {
+                    OH_AudioRenderer_Stop(renderer);
+                }
+                OH_AudioRenderer_Release(renderer);
+            }
+        }
+        return;
+    }
 
     // 8. 产出循环：解码 → DSP → 字节 → 环形缓冲（回调侧消费）。
     // 环形缓冲上限 ~300ms，防管线跑太远拉高内存与 seek 延迟。
@@ -428,153 +449,196 @@ pub(super) fn run_ohos_playback(
         (stream_sample_rate as usize * stream_channels as usize * bytes_per_sample * 3 / 10).max(1);
     let mut last_transition: u64 = 0;
 
-    loop {
-        match cmd_rx.try_recv() {
-            Ok(OhosCommand::Stop) => break,
-            Ok(OhosCommand::Seek {
-                time_secs,
-                is_playing,
-            }) => {
-                let seek_res = buffered.try_seek(Duration::from_secs_f64(time_secs));
-                match &seek_res {
-                    Ok(()) => {
-                        record_pipeline_diag(&format!("seek t={time_secs:.3}s ok=true"));
-                        normalizer.reset();
-                        equalizer.reset();
-                        sound_effect.reset();
-                        progress.samples_played.store(
-                            (time_secs * source_sample_rate as f64 * playback_channels as f64)
-                                as u64,
-                            Ordering::Relaxed,
-                        );
-                        progress.skipped_samples.store(0, Ordering::Relaxed);
-                        visualizer.reset();
-                    }
-                    Err(e) => {
-                        buffered.drain_stale();
-                        record_pipeline_diag(&format!("seek t={time_secs:.3}s ok=false err={e}"));
-                    }
-                }
-                // 丢弃陈旧字节：不清会先回放 seek 前位置的样本
-                if let Ok(mut ring) = shared.ring.lock() {
-                    ring.buf.clear();
-                }
-                is_paused.store(!is_playing, Ordering::Relaxed);
-                if !usb_mode && is_playing && !renderer_started {
-                    // SAFETY: renderer/缓冲区句柄来自 OHAudio 创建接口且生命周期由本模块持有，调用遵循 OHAudio C API 约定。
-                    let r = unsafe { OH_AudioRenderer_Start(renderer) };
-                    renderer_started = r == AUDIOSTREAM_SUCCESS;
-                } else if !usb_mode && !is_playing && renderer_started {
-                    // SAFETY: renderer/缓冲区句柄来自 OHAudio 创建接口且生命周期由本模块持有，调用遵循 OHAudio C API 约定。
-                    unsafe {
-                        OH_AudioRenderer_Pause(renderer);
-                    }
-                    renderer_started = false;
-                }
-            }
-            Ok(OhosCommand::Pause) => {
-                if !usb_mode && renderer_started {
-                    // SAFETY: renderer/缓冲区句柄来自 OHAudio 创建接口且生命周期由本模块持有，调用遵循 OHAudio C API 约定。
-                    unsafe {
-                        OH_AudioRenderer_Pause(renderer);
-                    }
-                    renderer_started = false;
-                }
-                is_paused.store(true, Ordering::Relaxed);
-            }
-            Ok(OhosCommand::Resume) => {
-                is_paused.store(false, Ordering::Relaxed);
-                if !usb_mode && !renderer_started {
-                    // SAFETY: renderer/缓冲区句柄来自 OHAudio 创建接口且生命周期由本模块持有，调用遵循 OHAudio C API 约定。
-                    let r = unsafe { OH_AudioRenderer_Start(renderer) };
-                    renderer_started = r == AUDIOSTREAM_SUCCESS;
-                }
-            }
-            Ok(OhosCommand::SetVolume(vol)) => {
-                user_volume.store(vol.to_bits(), Ordering::Relaxed);
-            }
-            Ok(OhosCommand::SetVolumeBalanceGain(gain)) => {
-                normalizer_handle.set_target_gain(gain);
-            }
-            Ok(OhosCommand::SetEqualizer(settings)) => {
-                eq_handle.set_settings(settings);
-            }
-            Ok(OhosCommand::SetSoundEffect(settings)) => {
-                sound_effect.set_settings(settings);
-            }
-            Ok(OhosCommand::SetBitPerfect(enabled)) => {
-                bit_perfect.store(enabled, Ordering::Relaxed);
-                if enabled {
-                    normalizer.reset();
-                    equalizer.reset();
-                    sound_effect.reset();
-                    if is_paused.load(Ordering::Relaxed) {
-                        is_paused.store(false, Ordering::Relaxed);
-                    }
-                    if !usb_mode && !renderer_started {
-                        // SAFETY: renderer/缓冲区句柄来自 OHAudio 创建接口且生命周期由本模块持有，调用遵循 OHAudio C API 约定。
-                        let r = unsafe { OH_AudioRenderer_Start(renderer) };
-                        renderer_started = r == AUDIOSTREAM_SUCCESS;
-                    }
-                }
-            }
-            Ok(OhosCommand::SetSkipSilence {
-                enabled,
-                threshold_db,
-                keep_ms,
-            }) => {
-                skip_state.apply(enabled, threshold_db, keep_ms);
-                record_pipeline_diag(&format!(
+    let next_gen = Arc::new(AtomicU64::new(0));
+
+    'play_loop: loop {
+        if abort.load(Ordering::SeqCst) {
+            break;
+        }
+        // 批量非阻塞取命令：Stop 优先；多条 Seek 合并只保留最新（防连续拖进度饿死 Stop）
+        match crate::player::control_util::drain_command_batch(
+            &cmd_rx,
+            64,
+            |c| matches!(c, OhosCommand::Stop),
+            |c| matches!(c, OhosCommand::Seek { .. }),
+        ) {
+            crate::player::control_util::CommandBatch::Stop => break,
+            crate::player::control_util::CommandBatch::Commands(cmds) => {
+                for cmd in cmds {
+                    match cmd {
+                        OhosCommand::Stop => break 'play_loop,
+                        OhosCommand::Seek {
+                            time_secs,
+                            is_playing,
+                        } => {
+                            let seek_res = buffered.try_seek(Duration::from_secs_f64(time_secs));
+                            match &seek_res {
+                                Ok(()) => {
+                                    record_pipeline_diag(&format!(
+                                        "seek t={time_secs:.3}s ok=true"
+                                    ));
+                                    normalizer.reset();
+                                    equalizer.reset();
+                                    sound_effect.reset();
+                                    progress.samples_played.store(
+                                        (time_secs
+                                            * source_sample_rate as f64
+                                            * playback_channels as f64)
+                                            as u64,
+                                        Ordering::Relaxed,
+                                    );
+                                    progress.skipped_samples.store(0, Ordering::Relaxed);
+                                    visualizer.reset();
+                                }
+                                Err(e) => {
+                                    buffered.drain_stale();
+                                    record_pipeline_diag(&format!(
+                                        "seek t={time_secs:.3}s ok=false err={e}"
+                                    ));
+                                }
+                            }
+                            // 丢弃陈旧字节：不清会先回放 seek 前位置的样本
+                            if let Ok(mut ring) = shared.ring.lock() {
+                                ring.buf.clear();
+                            }
+                            is_paused.store(!is_playing, Ordering::Relaxed);
+                            if !usb_mode && is_playing && !renderer_started {
+                                // SAFETY: renderer/缓冲区句柄来自 OHAudio 创建接口且生命周期由本模块持有，调用遵循 OHAudio C API 约定。
+                                let r = unsafe { OH_AudioRenderer_Start(renderer) };
+                                renderer_started = r == AUDIOSTREAM_SUCCESS;
+                            } else if !usb_mode && !is_playing && renderer_started {
+                                // SAFETY: renderer/缓冲区句柄来自 OHAudio 创建接口且生命周期由本模块持有，调用遵循 OHAudio C API 约定。
+                                unsafe {
+                                    OH_AudioRenderer_Pause(renderer);
+                                }
+                                renderer_started = false;
+                            }
+                        }
+                        OhosCommand::Pause => {
+                            if !usb_mode && renderer_started {
+                                // SAFETY: renderer/缓冲区句柄来自 OHAudio 创建接口且生命周期由本模块持有，调用遵循 OHAudio C API 约定。
+                                unsafe {
+                                    OH_AudioRenderer_Pause(renderer);
+                                }
+                                renderer_started = false;
+                            }
+                            is_paused.store(true, Ordering::Relaxed);
+                        }
+                        OhosCommand::Resume => {
+                            is_paused.store(false, Ordering::Relaxed);
+                            if !usb_mode && !renderer_started {
+                                // SAFETY: renderer/缓冲区句柄来自 OHAudio 创建接口且生命周期由本模块持有，调用遵循 OHAudio C API 约定。
+                                let r = unsafe { OH_AudioRenderer_Start(renderer) };
+                                renderer_started = r == AUDIOSTREAM_SUCCESS;
+                            }
+                        }
+                        OhosCommand::SetVolume(vol) => {
+                            user_volume.store(vol.to_bits(), Ordering::Relaxed);
+                        }
+                        OhosCommand::SetVolumeBalanceGain(gain) => {
+                            normalizer_handle.set_target_gain(gain);
+                        }
+                        OhosCommand::SetEqualizer(settings) => {
+                            eq_handle.set_settings(settings);
+                        }
+                        OhosCommand::SetSoundEffect(settings) => {
+                            sound_effect.set_settings(settings);
+                        }
+                        OhosCommand::SetBitPerfect(enabled) => {
+                            bit_perfect.store(enabled, Ordering::Relaxed);
+                            if enabled {
+                                normalizer.reset();
+                                equalizer.reset();
+                                sound_effect.reset();
+                            }
+                            // 只改 DSP 旁路状态：绝不解除暂停或启动渲染流。
+                        }
+                        OhosCommand::SetSkipSilence {
+                            enabled,
+                            threshold_db,
+                            keep_ms,
+                        } => {
+                            skip_state.apply(enabled, threshold_db, keep_ms);
+                            record_pipeline_diag(&format!(
                     "skip_silence enabled={enabled} thr={threshold_db:.1}dB keep={keep_ms}ms"
                 ));
-            }
-            Ok(OhosCommand::SetNext {
-                path,
-                stream_cache_url,
-                // 头部参数保留以对齐 android 管线签名；ohos 侧在线源不走无缝拼接
-                stream_cache_headers_json: _,
-            }) => {
-                let slot = next_slot.clone();
-                let skip_state = skip_state.clone();
-                let expect_rate = source_sample_rate;
-                let expect_channels = source_channels;
-                std::thread::spawn(move || {
-                    match prepare_next_source(&path, stream_cache_url.as_deref(), &skip_state) {
-                        Ok(prepared) => {
-                            if crate::player::queue_producer::can_splice(
-                                expect_rate,
-                                expect_channels,
-                                &prepared,
-                            ) {
-                                if let Ok(mut g) = slot.lock() {
-                                    *g = Some(prepared);
-                                }
-                                record_pipeline_diag(&format!("next ready: {path}"));
-                            } else {
-                                record_pipeline_diag(&format!(
+                        }
+                        OhosCommand::SetNext {
+                            path,
+                            stream_cache_url,
+                            // 头部参数保留以对齐 android 管线签名；ohos 侧在线源不走无缝拼接
+                            stream_cache_headers_json: _,
+                        } => {
+                            let slot = next_slot.clone();
+                            let skip_state = skip_state.clone();
+                            let expect_rate = source_sample_rate;
+                            let expect_channels = source_channels;
+                            let gen = next_gen.fetch_add(1, Ordering::SeqCst) + 1;
+                            let gen_slot = next_gen.clone();
+                            let abort_next = abort.clone();
+                            std::thread::spawn(move || {
+                                match prepare_next_source(
+                                    &path,
+                                    stream_cache_url.as_deref(),
+                                    &skip_state,
+                                ) {
+                                    Ok(prepared) => {
+                                        if crate::player::queue_producer::can_splice(
+                                            expect_rate,
+                                            expect_channels,
+                                            &prepared,
+                                        ) {
+                                            if gen_slot.load(Ordering::SeqCst) != gen
+                                                || abort_next.load(Ordering::Relaxed)
+                                            {
+                                                record_pipeline_diag(&format!(
+                                                    "next stale drop (superseded): {path}"
+                                                ));
+                                                return;
+                                            }
+                                            if let Ok(mut g) = slot.lock() {
+                                                if gen_slot.load(Ordering::SeqCst) == gen
+                                                    && !abort_next.load(Ordering::Relaxed)
+                                                {
+                                                    *g = Some(prepared);
+                                                    record_pipeline_diag(&format!(
+                                                        "next ready: {path}"
+                                                    ));
+                                                } else {
+                                                    record_pipeline_diag(&format!(
+                                                        "next stale drop (superseded): {path}"
+                                                    ));
+                                                }
+                                            }
+                                        } else {
+                                            record_pipeline_diag(&format!(
                                     "next declined (format mismatch {}/{} vs {}/{}): {path}",
                                     prepared.sample_rate,
                                     prepared.channels,
                                     expect_rate,
                                     expect_channels
                                 ));
+                                        }
+                                    }
+                                    Err(e) => {
+                                        record_pipeline_diag(&format!("next prepare failed: {e}"))
+                                    }
+                                }
+                            });
+                        }
+                        OhosCommand::CancelNext => {
+                            next_gen.fetch_add(1, Ordering::SeqCst);
+                            if let Ok(mut g) = next_slot.lock() {
+                                *g = None;
                             }
                         }
-                        Err(e) => record_pipeline_diag(&format!("next prepare failed: {e}")),
+                        OhosCommand::SetCrossfade(ms) => {
+                            crossfade_ms.store(ms as u64, Ordering::Relaxed);
+                            record_pipeline_diag(&format!("crossfade {ms}ms"));
+                        }
                     }
-                });
-            }
-            Ok(OhosCommand::CancelNext) => {
-                if let Ok(mut g) = next_slot.lock() {
-                    *g = None;
                 }
             }
-            Ok(OhosCommand::SetCrossfade(ms)) => {
-                crossfade_ms.store(ms as u64, Ordering::Relaxed);
-                record_pipeline_diag(&format!("crossfade {ms}ms"));
-            }
-            Err(mpsc::TryRecvError::Empty) => {}
-            Err(mpsc::TryRecvError::Disconnected) => break,
         }
 
         // 无缝拼接已发生：进度重定位到新曲起点，并把次数通报给 Dart
@@ -690,6 +754,7 @@ pub(super) fn run_ohos_playback(
 
     // 9. 清理。running=false 供 Flutter 检测自然结束/异常退出。
     // USB 拉取模式无渲染流：ring 停止产出后外部拉取自然归零。
+    next_gen.fetch_add(1, Ordering::SeqCst);
     running.store(false, Ordering::Relaxed);
     if !usb_mode {
         // SAFETY: renderer/缓冲区句柄来自 OHAudio 创建接口且生命周期由本模块持有，调用遵循 OHAudio C API 约定。

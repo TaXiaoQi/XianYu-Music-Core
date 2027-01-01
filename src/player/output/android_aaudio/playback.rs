@@ -30,6 +30,11 @@ impl ExclusiveProgress {
             transition_seq: AtomicU64::new(0),
         }
     }
+
+    /// 设置源总时长（毫秒）。DSD 直通路径解析容器头后补齐，供 Dart 进度条使用。
+    pub(super) fn set_duration_ms(&self, ms: u64) {
+        self.duration_ms.store(ms, Ordering::Relaxed);
+    }
 }
 
 // =========================================================================
@@ -88,13 +93,20 @@ pub struct AndroidExclusivePlayback {
     running: Arc<AtomicBool>,
     /// 工作线程退出原因（供 Flutter 侧日志诊断；空=正常 Stop）。
     last_error: Arc<Mutex<Option<String>>>,
+    /// 会话取消标志：停止/替换/Drop 时置位，工作线程在阻塞读与轮询里快速退出。
+    abort: Arc<AtomicBool>,
 }
 
 impl Drop for AndroidExclusivePlayback {
     fn drop(&mut self) {
+        self.abort.store(true, Ordering::SeqCst);
+        self.running.store(false, Ordering::Relaxed);
         let _ = self.tx.send(ExclusiveCommand::Stop);
         if let Some(handle) = self.join_handle.take() {
-            let _ = handle.join();
+            let _ = crate::player::control_util::join_handle_bounded(
+                handle,
+                Duration::from_millis(200),
+            );
         }
     }
 }
@@ -107,6 +119,31 @@ pub static INSTANCE: OnceLock<Mutex<Option<AndroidExclusivePlayback>>> = OnceLoc
 
 pub fn instance() -> &'static Mutex<Option<AndroidExclusivePlayback>> {
     INSTANCE.get_or_init(|| Mutex::new(None))
+}
+
+/// start/stop 串行控制闸：覆盖「停旧 → 起新 → 安装」，但锁内不做阻塞 join。
+static CONTROL: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn control() -> &'static Mutex<()> {
+    CONTROL.get_or_init(|| Mutex::new(()))
+}
+
+/// 取走当前实例并尽力停止（调用方必须已持有 CONTROL 锁）。
+fn stop_current_locked() {
+    let taken = {
+        let mut guard = crate::player::control_util::lock_unpoison(instance());
+        guard.take()
+    };
+    let Some(mut playback) = taken else {
+        return;
+    };
+    playback.abort.store(true, Ordering::SeqCst);
+    playback.running.store(false, Ordering::Relaxed);
+    let _ = playback.tx.send(ExclusiveCommand::Stop);
+    if let Some(handle) = playback.join_handle.take() {
+        let _ =
+            crate::player::control_util::join_handle_bounded(handle, Duration::from_millis(500));
+    }
 }
 
 // =========================================================================
@@ -125,8 +162,10 @@ pub fn start_exclusive_playback(mut request: ExclusivePlayRequest) -> Result<Str
         crate::security::ssrf::validate_url_ip_literal_allow_loopback(&request.path)
             .map_err(|e| format!("播放链接校验失败: {e}"))?;
     }
+    // 全程持控制闸：并发 start 串行化，避免双流齐开/后完成者覆盖前者。
+    let _control = crate::player::control_util::lock_unpoison(control());
     // 先停止已有实例
-    stop_exclusive_playback();
+    stop_current_locked();
     // 清空上一会话的解码线程错误记录
     take_decoder_error();
     // 流缓存 EOF 诊断是全局槽位，本地曲目死亡消息会拼上上一首在线曲目
@@ -144,6 +183,8 @@ pub fn start_exclusive_playback(mut request: ExclusivePlayRequest) -> Result<Str
     let running_clone = running.clone();
     let last_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let last_error_clone = last_error.clone();
+    let abort = Arc::new(AtomicBool::new(false));
+    let abort_clone = abort.clone();
 
     // 共享模式标记先取出：request 即将整体 move 进播放线程。
     let shared_mode = request.shared_mode;
@@ -162,6 +203,7 @@ pub fn start_exclusive_playback(mut request: ExclusivePlayRequest) -> Result<Str
                 bit_perfect_clone,
                 running_clone,
                 last_error_clone,
+                abort_clone,
             );
         })
         .map_err(|e| e.to_string())?;
@@ -183,11 +225,29 @@ pub fn start_exclusive_playback(mut request: ExclusivePlayRequest) -> Result<Str
             name
         }
         Ok(Err(e)) => {
-            let _ = handle.join();
+            abort.store(true, Ordering::SeqCst);
+            running.store(false, Ordering::Relaxed);
+            let _ = tx.send(ExclusiveCommand::Stop);
+            drop(tx);
+            let _ = crate::player::control_util::join_handle_bounded(
+                handle,
+                Duration::from_millis(500),
+            );
             return Err(e);
         }
         Err(_) => {
-            let _ = handle.join();
+            // 初始化超时：只通知工作线程退出，绝不无界 join。线程可能卡在
+            // AAudio 开流/解码 I/O 上，调用方（FRB 工作线程）一旦跟着 join
+            // 就会永久挂起，表现为点播放/切歌毫无反应。detach 后线程收到
+            // 排队的 Stop 会在自己收尾时退出。
+            abort.store(true, Ordering::SeqCst);
+            running.store(false, Ordering::Relaxed);
+            let _ = tx.send(ExclusiveCommand::Stop);
+            drop(tx);
+            let _ = crate::player::control_util::join_handle_bounded(
+                handle,
+                Duration::from_millis(500),
+            );
             return Err(CoreError::from("AAudio 管线初始化超时".to_string()));
         }
     };
@@ -200,25 +260,26 @@ pub fn start_exclusive_playback(mut request: ExclusivePlayRequest) -> Result<Str
         bit_perfect,
         running,
         last_error,
+        abort,
     };
 
-    let mut guard = instance().lock().map_err(|e| e.to_string())?;
-    *guard = Some(playback);
+    let previous = {
+        let mut guard = crate::player::control_util::lock_unpoison(instance());
+        guard.replace(playback)
+    };
+    // 正常路径下前面的 stop 已清空槽位；防御性兜底：旧实例在全局锁外停止。
+    if let Some(old) = previous {
+        drop(old);
+    }
 
     Ok(device_name)
 }
 
 pub fn stop_exclusive_playback() {
-    if let Ok(mut guard) = instance().lock() {
-        if let Some(mut playback) = guard.take() {
-            let _ = playback.tx.send(ExclusiveCommand::Stop);
-            // join_handle 是 Option<JoinHandle>，用 take() 取出避免从
-            // 实现了 Drop 的 AndroidExclusivePlayback 中部分 move 字段。
-            if let Some(handle) = playback.join_handle.take() {
-                let _ = handle.join();
-            }
-        }
-    }
+    // 持控制闸与进行中的 start 串行；实例从全局槽位取走后立即释放 instance
+    // 全局锁，再在锁外发 Stop 并做有界等待（超时 detach），绝不阻塞所有查询/控制 API。
+    let _control = crate::player::control_util::lock_unpoison(control());
+    stop_current_locked();
 }
 
 pub fn seek_exclusive(time_secs: f64, is_playing: bool) {

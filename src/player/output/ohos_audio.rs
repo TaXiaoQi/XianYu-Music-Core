@@ -282,13 +282,20 @@ struct OhosPlayback {
     /// 生命周期：随 OhosPlayback 存续，Stop 先 join 管线线程再 drop，
     /// FFI 侧不会读到悬空指针。
     usb_ring: Option<Arc<PipeShared>>,
+    /// 会话取消标志：停止/替换/Drop 时置位，工作线程在阻塞读与轮询里快速退出。
+    abort: Arc<AtomicBool>,
 }
 
 impl Drop for OhosPlayback {
     fn drop(&mut self) {
+        self.abort.store(true, Ordering::SeqCst);
+        self.running.store(false, Ordering::Relaxed);
         let _ = self.tx.send(OhosCommand::Stop);
         if let Some(handle) = self.join_handle.take() {
-            let _ = handle.join();
+            let _ = crate::player::control_util::join_handle_bounded(
+                handle,
+                Duration::from_millis(200),
+            );
         }
     }
 }
@@ -297,6 +304,31 @@ static INSTANCE: OnceLock<Mutex<Option<OhosPlayback>>> = OnceLock::new();
 
 fn instance() -> &'static Mutex<Option<OhosPlayback>> {
     INSTANCE.get_or_init(|| Mutex::new(None))
+}
+
+/// start/stop 串行控制闸：覆盖「停旧 → 起新 → 安装」，锁内不做阻塞 join。
+static CONTROL: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn control() -> &'static Mutex<()> {
+    CONTROL.get_or_init(|| Mutex::new(()))
+}
+
+/// 取走当前实例并尽力停止（调用方必须已持有 CONTROL 锁）。
+fn stop_current_locked() {
+    let taken = {
+        let mut guard = crate::player::control_util::lock_unpoison(instance());
+        guard.take()
+    };
+    let Some(mut playback) = taken else {
+        return;
+    };
+    playback.abort.store(true, Ordering::SeqCst);
+    playback.running.store(false, Ordering::Relaxed);
+    let _ = playback.tx.send(OhosCommand::Stop);
+    if let Some(handle) = playback.join_handle.take() {
+        let _ =
+            crate::player::control_util::join_handle_bounded(handle, Duration::from_millis(500));
+    }
 }
 
 // =========================================================================
@@ -316,7 +348,9 @@ pub fn start_exclusive_playback(mut request: ExclusivePlayRequest) -> Result<Str
         crate::security::ssrf::validate_url_ip_literal_allow_loopback(&request.path)
             .map_err(|e| format!("播放链接校验失败: {e}"))?;
     }
-    stop_exclusive_playback();
+    // 全程持控制闸：并发 start 串行化（避免双流齐开/旧线程晚写覆盖新实例）。
+    let _control = crate::player::control_util::lock_unpoison(control());
+    stop_current_locked();
     take_decoder_error();
     // 同 android_aaudio：清空跨曲目残留的流缓存 EOF 诊断，避免本地曲目
     // 死亡消息混入上一首在线曲目的下载诊断。
@@ -333,6 +367,8 @@ pub fn start_exclusive_playback(mut request: ExclusivePlayRequest) -> Result<Str
     let running_clone = running.clone();
     let last_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let last_error_clone = last_error.clone();
+    let abort = Arc::new(AtomicBool::new(false));
+    let abort_clone = abort.clone();
 
     let stream_cache = request.stream_cache_url.is_some();
 
@@ -347,6 +383,7 @@ pub fn start_exclusive_playback(mut request: ExclusivePlayRequest) -> Result<Str
                 bit_perfect_clone,
                 running_clone,
                 last_error_clone,
+                abort_clone,
             );
         })
         .map_err(|e| e.to_string())?;
@@ -364,11 +401,25 @@ pub fn start_exclusive_playback(mut request: ExclusivePlayRequest) -> Result<Str
             (name, ring)
         }
         Ok(Err(e)) => {
-            let _ = handle.join();
+            abort.store(true, Ordering::SeqCst);
+            running.store(false, Ordering::Relaxed);
+            let _ = tx.send(OhosCommand::Stop);
+            drop(tx);
+            let _ = crate::player::control_util::join_handle_bounded(
+                handle,
+                Duration::from_millis(500),
+            );
             return Err(e);
         }
         Err(_) => {
-            let _ = handle.join();
+            abort.store(true, Ordering::SeqCst);
+            running.store(false, Ordering::Relaxed);
+            let _ = tx.send(OhosCommand::Stop);
+            drop(tx);
+            let _ = crate::player::control_util::join_handle_bounded(
+                handle,
+                Duration::from_millis(500),
+            );
             return Err(CoreError::from("音频管线初始化超时".to_string()));
         }
     };
@@ -382,23 +433,20 @@ pub fn start_exclusive_playback(mut request: ExclusivePlayRequest) -> Result<Str
         running,
         last_error,
         usb_ring,
+        abort,
     };
 
-    let mut guard = instance().lock().map_err(|e| e.to_string())?;
+    let mut guard = crate::player::control_util::lock_unpoison(instance());
     *guard = Some(playback);
 
     Ok(device_name)
 }
 
 pub fn stop_exclusive_playback() {
-    if let Ok(mut guard) = instance().lock() {
-        if let Some(mut playback) = guard.take() {
-            let _ = playback.tx.send(OhosCommand::Stop);
-            if let Some(handle) = playback.join_handle.take() {
-                let _ = handle.join();
-            }
-        }
-    }
+    // 持控制闸与进行中的 start 串行；实例从全局槽位取走后立即释放 instance
+    // 全局锁，再在锁外发 Stop 并做有界等待（超时 detach），绝不阻塞所有查询/控制 API。
+    let _control = crate::player::control_util::lock_unpoison(control());
+    stop_current_locked();
 }
 
 pub fn seek_exclusive(time_secs: f64, is_playing: bool) {

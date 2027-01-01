@@ -86,7 +86,8 @@ impl StreamingResampler {
 /// 不足部分补零（欠载表现为瞬时静音，不撕裂时间轴）。
 pub(super) fn render_into(data: &mut [f32], shared: &PipeShared) {
     let mut copied = 0usize;
-    if let Ok(mut ring) = shared.ring.lock() {
+    // 实时回调绝不阻塞等锁：拿不到锁当帧补零，避免优先级反转与欠载放大。
+    if let Ok(mut ring) = shared.ring.try_lock() {
         let take = data.len().min(ring.buf.len());
         if take > 0 {
             let (a, b) = ring.buf.as_slices();
@@ -152,7 +153,9 @@ pub(super) fn run_coreaudio_playback(
     bit_perfect: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
     last_error: Arc<Mutex<Option<String>>>,
+    abort: Arc<AtomicBool>,
 ) {
+    crate::player::stream_cache::set_thread_reader_abort(abort.clone());
     // 诊断残留清零：上一会话的死因注解不得泄入本会话
     reset_pipeline_diag();
 
@@ -263,11 +266,13 @@ pub(super) fn run_coreaudio_playback(
         transition.clone(),
     );
     let crossfade_ms = producer.crossfade_handle();
-    let mut buffered = BufferedSource::new(
+    let mut buffered = BufferedSource::new_tracked_with_abort(
         producer,
         source_sample_rate,
         source_channels,
         total_duration,
+        None,
+        abort.clone(),
     );
 
     // 4. 跳到起始位置
@@ -418,141 +423,195 @@ pub(super) fn run_coreaudio_playback(
             String::new()
         }
     );
-    let _ = init_tx.send(Ok((device_name, dev_rate, dev_channels)));
+    if init_tx
+        .send(Ok((device_name, dev_rate, dev_channels)))
+        .is_err()
+    {
+        // 调用方已放弃等待（初始化超时/被替换）：不进入播放循环，暂停并丢弃流
+        running.store(false, Ordering::Relaxed);
+        let _ = stream.pause();
+        drop(stream);
+        return;
+    }
 
     // 8. 产出循环：解码 → DSP → （重采样 → 上混）→ 环形缓冲（回调侧消费）。
     //    环形缓冲上限 ~300ms，防管线跑太远拉高内存与 seek 延迟。
     let cap_samples = (dev_rate as usize * dev_channels as usize * 3 / 10).max(1);
     let mut last_transition: u64 = 0;
 
-    loop {
-        match cmd_rx.try_recv() {
-            Ok(CoreAudioCommand::Stop) => break,
-            Ok(CoreAudioCommand::Seek {
-                time_secs,
-                is_playing,
-            }) => {
-                let seek_res = buffered.try_seek(Duration::from_secs_f64(time_secs));
-                match &seek_res {
-                    Ok(()) => {
-                        record_pipeline_diag(&format!("seek t={time_secs:.3}s ok=true"));
-                        normalizer.reset();
-                        equalizer.reset();
-                        sound_effect.reset();
-                        if let Some(rs) = resampler.as_mut() {
-                            rs.reset();
+    let next_gen = Arc::new(AtomicU64::new(0));
+
+    'play_loop: loop {
+        if abort.load(Ordering::SeqCst) {
+            break;
+        }
+        // 批量非阻塞取命令：Stop 优先；多条 Seek 合并只保留最新（防连续拖进度饿死 Stop）
+        match crate::player::control_util::drain_command_batch(
+            &cmd_rx,
+            64,
+            |c| matches!(c, CoreAudioCommand::Stop),
+            |c| matches!(c, CoreAudioCommand::Seek { .. }),
+        ) {
+            crate::player::control_util::CommandBatch::Stop => break,
+            crate::player::control_util::CommandBatch::Commands(cmds) => {
+                for cmd in cmds {
+                    match cmd {
+                        CoreAudioCommand::Stop => break 'play_loop,
+                        CoreAudioCommand::Seek {
+                            time_secs,
+                            is_playing,
+                        } => {
+                            let seek_res = buffered.try_seek(Duration::from_secs_f64(time_secs));
+                            match &seek_res {
+                                Ok(()) => {
+                                    record_pipeline_diag(&format!(
+                                        "seek t={time_secs:.3}s ok=true"
+                                    ));
+                                    normalizer.reset();
+                                    equalizer.reset();
+                                    sound_effect.reset();
+                                    if let Some(rs) = resampler.as_mut() {
+                                        rs.reset();
+                                    }
+                                    progress.samples_dev.store(
+                                        (time_secs * dev_rate as f64 * dev_channels as f64) as u64,
+                                        Ordering::Relaxed,
+                                    );
+                                    progress.skipped_samples.store(0, Ordering::Relaxed);
+                                    visualizer.reset();
+                                }
+                                Err(e) => {
+                                    buffered.drain_stale();
+                                    record_pipeline_diag(&format!(
+                                        "seek t={time_secs:.3}s ok=false err={e}"
+                                    ));
+                                }
+                            }
+                            // 丢弃陈旧样本：不清会先回放 seek 前位置的样本
+                            if let Ok(mut ring) = shared.ring.lock() {
+                                ring.buf.clear();
+                            }
+                            is_paused.store(!is_playing, Ordering::Relaxed);
+                            if is_playing {
+                                let _ = stream.play();
+                            } else {
+                                let _ = stream.pause();
+                            }
                         }
-                        progress.samples_dev.store(
-                            (time_secs * dev_rate as f64 * dev_channels as f64) as u64,
-                            Ordering::Relaxed,
-                        );
-                        progress.skipped_samples.store(0, Ordering::Relaxed);
-                        visualizer.reset();
-                    }
-                    Err(e) => {
-                        buffered.drain_stale();
-                        record_pipeline_diag(&format!("seek t={time_secs:.3}s ok=false err={e}"));
-                    }
-                }
-                // 丢弃陈旧样本：不清会先回放 seek 前位置的样本
-                if let Ok(mut ring) = shared.ring.lock() {
-                    ring.buf.clear();
-                }
-                is_paused.store(!is_playing, Ordering::Relaxed);
-                if is_playing {
-                    let _ = stream.play();
-                } else {
-                    let _ = stream.pause();
-                }
-            }
-            Ok(CoreAudioCommand::Pause) => {
-                let _ = stream.pause();
-                is_paused.store(true, Ordering::Relaxed);
-            }
-            Ok(CoreAudioCommand::Resume) => {
-                is_paused.store(false, Ordering::Relaxed);
-                let _ = stream.play();
-            }
-            Ok(CoreAudioCommand::SetVolume(vol)) => {
-                user_volume.store(vol.to_bits(), Ordering::Relaxed);
-            }
-            Ok(CoreAudioCommand::SetVolumeBalanceGain(gain)) => {
-                normalizer_handle.set_target_gain(gain);
-            }
-            Ok(CoreAudioCommand::SetEqualizer(settings)) => {
-                eq_handle.set_settings(settings);
-            }
-            Ok(CoreAudioCommand::SetSoundEffect(settings)) => {
-                sound_effect.set_settings(settings);
-            }
-            Ok(CoreAudioCommand::SetBitPerfect(enabled)) => {
-                bit_perfect.store(enabled, Ordering::Relaxed);
-                if enabled {
-                    normalizer.reset();
-                    equalizer.reset();
-                    sound_effect.reset();
-                    if is_paused.load(Ordering::Relaxed) {
-                        is_paused.store(false, Ordering::Relaxed);
-                    }
-                    let _ = stream.play();
-                }
-            }
-            Ok(CoreAudioCommand::SetSkipSilence {
-                enabled,
-                threshold_db,
-                keep_ms,
-            }) => {
-                skip_state.apply(enabled, threshold_db, keep_ms);
-                record_pipeline_diag(&format!(
+                        CoreAudioCommand::Pause => {
+                            let _ = stream.pause();
+                            is_paused.store(true, Ordering::Relaxed);
+                        }
+                        CoreAudioCommand::Resume => {
+                            is_paused.store(false, Ordering::Relaxed);
+                            let _ = stream.play();
+                        }
+                        CoreAudioCommand::SetVolume(vol) => {
+                            user_volume.store(vol.to_bits(), Ordering::Relaxed);
+                        }
+                        CoreAudioCommand::SetVolumeBalanceGain(gain) => {
+                            normalizer_handle.set_target_gain(gain);
+                        }
+                        CoreAudioCommand::SetEqualizer(settings) => {
+                            eq_handle.set_settings(settings);
+                        }
+                        CoreAudioCommand::SetSoundEffect(settings) => {
+                            sound_effect.set_settings(settings);
+                        }
+                        CoreAudioCommand::SetBitPerfect(enabled) => {
+                            bit_perfect.store(enabled, Ordering::Relaxed);
+                            if enabled {
+                                normalizer.reset();
+                                equalizer.reset();
+                                sound_effect.reset();
+                            }
+                            // 只改 DSP 旁路状态：绝不解除暂停或 play() 输出流。
+                        }
+                        CoreAudioCommand::SetSkipSilence {
+                            enabled,
+                            threshold_db,
+                            keep_ms,
+                        } => {
+                            skip_state.apply(enabled, threshold_db, keep_ms);
+                            record_pipeline_diag(&format!(
                     "skip_silence enabled={enabled} thr={threshold_db:.1}dB keep={keep_ms}ms"
                 ));
-            }
-            Ok(CoreAudioCommand::SetNext {
-                path,
-                stream_cache_url,
-                stream_cache_headers_json: _,
-            }) => {
-                let slot = next_slot.clone();
-                let skip_state = skip_state.clone();
-                let expect_rate = source_sample_rate;
-                let expect_channels = source_channels;
-                std::thread::spawn(move || {
-                    match prepare_next_source(&path, stream_cache_url.as_deref(), &skip_state) {
-                        Ok(prepared) => {
-                            if crate::player::queue_producer::can_splice(
-                                expect_rate,
-                                expect_channels,
-                                &prepared,
-                            ) {
-                                if let Ok(mut g) = slot.lock() {
-                                    *g = Some(prepared);
-                                }
-                                record_pipeline_diag(&format!("next ready: {path}"));
-                            } else {
-                                record_pipeline_diag(&format!(
+                        }
+                        CoreAudioCommand::SetNext {
+                            path,
+                            stream_cache_url,
+                            stream_cache_headers_json: _,
+                        } => {
+                            let slot = next_slot.clone();
+                            let skip_state = skip_state.clone();
+                            let expect_rate = source_sample_rate;
+                            let expect_channels = source_channels;
+                            let gen = next_gen.fetch_add(1, Ordering::SeqCst) + 1;
+                            let gen_slot = next_gen.clone();
+                            let abort_next = abort.clone();
+                            std::thread::spawn(move || {
+                                match prepare_next_source(
+                                    &path,
+                                    stream_cache_url.as_deref(),
+                                    &skip_state,
+                                ) {
+                                    Ok(prepared) => {
+                                        if crate::player::queue_producer::can_splice(
+                                            expect_rate,
+                                            expect_channels,
+                                            &prepared,
+                                        ) {
+                                            if gen_slot.load(Ordering::SeqCst) != gen
+                                                || abort_next.load(Ordering::Relaxed)
+                                            {
+                                                record_pipeline_diag(&format!(
+                                                    "next stale drop (superseded): {path}"
+                                                ));
+                                                return;
+                                            }
+                                            if let Ok(mut g) = slot.lock() {
+                                                if gen_slot.load(Ordering::SeqCst) == gen
+                                                    && !abort_next.load(Ordering::Relaxed)
+                                                {
+                                                    *g = Some(prepared);
+                                                    record_pipeline_diag(&format!(
+                                                        "next ready: {path}"
+                                                    ));
+                                                } else {
+                                                    record_pipeline_diag(&format!(
+                                                        "next stale drop (superseded): {path}"
+                                                    ));
+                                                }
+                                            }
+                                        } else {
+                                            record_pipeline_diag(&format!(
                                     "next declined (format mismatch {}/{} vs {}/{}): {path}",
                                     prepared.sample_rate,
                                     prepared.channels,
                                     expect_rate,
                                     expect_channels
                                 ));
+                                        }
+                                    }
+                                    Err(e) => {
+                                        record_pipeline_diag(&format!("next prepare failed: {e}"))
+                                    }
+                                }
+                            });
+                        }
+                        CoreAudioCommand::CancelNext => {
+                            next_gen.fetch_add(1, Ordering::SeqCst);
+                            if let Ok(mut g) = next_slot.lock() {
+                                *g = None;
                             }
                         }
-                        Err(e) => record_pipeline_diag(&format!("next prepare failed: {e}")),
+                        CoreAudioCommand::SetCrossfade(ms) => {
+                            crossfade_ms.store(ms as u64, Ordering::Relaxed);
+                            record_pipeline_diag(&format!("crossfade {ms}ms"));
+                        }
                     }
-                });
-            }
-            Ok(CoreAudioCommand::CancelNext) => {
-                if let Ok(mut g) = next_slot.lock() {
-                    *g = None;
                 }
             }
-            Ok(CoreAudioCommand::SetCrossfade(ms)) => {
-                crossfade_ms.store(ms as u64, Ordering::Relaxed);
-                record_pipeline_diag(&format!("crossfade {ms}ms"));
-            }
-            Err(mpsc::TryRecvError::Empty) => {}
-            Err(mpsc::TryRecvError::Disconnected) => break,
         }
 
         // 无缝拼接已发生：进度重定位到新曲起点，并把次数通报给 Dart
@@ -683,6 +742,7 @@ pub(super) fn run_coreaudio_playback(
 
     // 9. 清理。running=false 供 Flutter 检测自然结束/异常退出；
     //    停流后 stream drop（cpal drop 即释放 AURemoteIO）。
+    next_gen.fetch_add(1, Ordering::SeqCst);
     running.store(false, Ordering::Relaxed);
     let _ = stream.pause();
 }

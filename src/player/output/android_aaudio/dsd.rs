@@ -20,6 +20,7 @@ pub fn run_dsd_passthrough(
     bit_perfect: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
     last_error: Arc<Mutex<Option<String>>>,
+    abort: Arc<AtomicBool>,
 ) {
     let dsd = match parse_dsd_info(&request.path) {
         Ok(info) => info,
@@ -84,6 +85,7 @@ pub fn run_dsd_passthrough(
     };
 
     progress.sample_rate.store(dop_rate, Ordering::Relaxed);
+    progress.set_duration_ms(dsd.duration_seconds() as u64 * 1000);
     progress
         .channels
         .store(stream_channels as u32, Ordering::Relaxed);
@@ -112,12 +114,27 @@ pub fn run_dsd_passthrough(
         "DSD {}/DoP ({}Hz, {}ch, 24bit)",
         dsd.dsd_rate, stream_rate, stream_channels
     );
-    let _ = init_tx.send(Ok((device_name, stream_rate, stream_channels)));
+    if init_tx
+        .send(Ok((device_name, stream_rate, stream_channels)))
+        .is_err()
+    {
+        // 调用方已放弃等待（初始化超时/被替换）：不再进入播放循环
+        running.store(false, Ordering::Relaxed);
+        // SAFETY: lib 为 dlopen 校验过的 AAudio 函数表；stream 指针来自 AAudio 创建接口。
+        unsafe {
+            (lib.stream_request_stop)(stream);
+            (lib.stream_close)(stream);
+        }
+        return;
+    }
 
     let timeout_ns: i64 = 20_000_000; // 20ms
     let mut is_paused = !request.is_playing;
 
     loop {
+        if abort.load(Ordering::SeqCst) {
+            break;
+        }
         match cmd_rx.try_recv() {
             Ok(ExclusiveCommand::Stop) => break,
             Ok(ExclusiveCommand::Seek {
@@ -200,33 +217,53 @@ pub fn run_dsd_passthrough(
             );
             break;
         }
-        progress
-            .samples_played
-            .fetch_add(produced as u64 * stream_channels as u64, Ordering::Relaxed);
-
-        // SAFETY: lib 为 dlopen 校验过的 AAudio 函数表；stream 指针来自 AAudio 创建接口且生命周期由调用方管理。
-        let written = unsafe {
-            (lib.stream_write)(
-                stream,
-                dop_buf.as_ptr() as *const std::os::raw::c_void,
-                produced as i32,
-                timeout_ns,
-            )
-        };
-        if written < 0 {
-            set_exit_reason!(
-                last_error,
-                format!(
-                    "DoP stream_write错误({} 已播{}样本)",
-                    // SAFETY: lib 为 dlopen 校验过的 AAudio 函数表；stream 指针来自 AAudio 创建接口且生命周期由调用方管理。
-                    unsafe { lib.result_text(written as i32) },
-                    progress.samples_played.load(Ordering::Relaxed)
+        // 循环写完 produced 帧：部分写入不丢尾段，进度按实际写出的帧数累计。
+        let mut written_total: usize = 0;
+        let mut write_failed = false;
+        while written_total < produced {
+            if abort.load(Ordering::SeqCst) {
+                break;
+            }
+            // SAFETY: lib 为 dlopen 校验过的 AAudio 函数表；stream 指针来自 AAudio 创建接口；
+            // 指针偏移不超过 dop_buf 长度，剩余帧数 <= produced。
+            let written = unsafe {
+                (lib.stream_write)(
+                    stream,
+                    dop_buf
+                        .as_ptr()
+                        .add(written_total * stream_channels as usize * 3)
+                        as *const std::os::raw::c_void,
+                    (produced - written_total) as i32,
+                    timeout_ns,
                 )
-            );
-            break;
+            };
+            if written < 0 {
+                set_exit_reason!(
+                    last_error,
+                    format!(
+                        "DoP stream_write错误({} 已播{}样本)",
+                        // SAFETY: lib 为 dlopen 校验过的 AAudio 函数表；stream 指针来自 AAudio 创建接口且生命周期由调用方管理。
+                        unsafe { lib.result_text(written as i32) },
+                        progress.samples_played.load(Ordering::Relaxed)
+                    )
+                );
+                write_failed = true;
+                break;
+            }
+            if written == 0 {
+                thread::sleep(Duration::from_millis(2));
+                continue;
+            }
+            written_total += written as usize;
         }
-        if written < produced as i64 {
-            thread::sleep(Duration::from_millis(5));
+        if written_total > 0 {
+            progress.samples_played.fetch_add(
+                written_total as u64 * stream_channels as u64,
+                Ordering::Relaxed,
+            );
+        }
+        if write_failed {
+            break;
         }
     }
 

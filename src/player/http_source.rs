@@ -12,6 +12,7 @@
 //! 顺序丢弃推进。
 
 use crate::error::CoreError;
+use crate::player::stream_cache::thread_reader_aborted;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -24,6 +25,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// 超时视为流中断，读取侧重开一次，仍失败则交由解码层报错
 /// （Dart 侧轮询检测管线退出后自动回退 ExoPlayer）。
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
+/// 单次 block_on 的总超时（防止 runtime/连接异常时永久占住解码或生产者线程）。
+const BLOCK_ON_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// HTTP 源专用 runtime：单 worker 足够（同一时刻每首歌一个流）。
 static HTTP_RT: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
@@ -43,6 +46,16 @@ fn http_runtime() -> Result<&'static tokio::runtime::Runtime, CoreError> {
 
 fn io_err(e: impl std::fmt::Display) -> io::Error {
     io::Error::other(e.to_string())
+}
+
+fn check_aborted() -> io::Result<()> {
+    if thread_reader_aborted() {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "HTTP 流读取已取消（会话停止）",
+        ));
+    }
+    Ok(())
 }
 
 struct Inner {
@@ -88,7 +101,12 @@ impl HttpSeekableReader {
             .build()
             .map_err(|e| format!("HTTP client 构建失败: {e}"))?;
 
-        let rr = http_runtime()?.block_on(Self::request_range(&client, url, 0))?;
+        check_aborted().map_err(|e| CoreError::from(e.to_string()))?;
+        let rr = http_runtime()?.block_on(async {
+            tokio::time::timeout(BLOCK_ON_TIMEOUT, Self::request_range(&client, url, 0))
+                .await
+                .map_err(|_| CoreError::from("HTTP Range 请求超时(20s)".to_string()))?
+        })?;
         Ok(Self {
             url: url.to_string(),
             client,
@@ -141,14 +159,17 @@ impl HttpSeekableReader {
 
     /// 取下一块数据（阻塞）。返回 None = 正常 EOF。
     fn next_chunk(inner: &mut Inner) -> io::Result<Option<Bytes>> {
+        check_aborted()?;
         let resp = match inner.resp.as_mut() {
             Some(r) => r,
             None => return Ok(None),
         };
-        let chunk = http_runtime()
-            .map_err(io_err)?
-            .block_on(resp.chunk())
-            .map_err(io_err)?;
+        let chunk = http_runtime().map_err(io_err)?.block_on(async {
+            match tokio::time::timeout(BLOCK_ON_TIMEOUT, resp.chunk()).await {
+                Ok(res) => res.map_err(io_err),
+                Err(_) => Err(io_err("HTTP 读取超时(20s)")),
+            }
+        })?;
         Ok(chunk)
     }
 
@@ -168,12 +189,20 @@ impl HttpSeekableReader {
         if !need_reopen {
             return Ok(());
         }
+        check_aborted()?;
         inner.resp = None;
         inner.pending = Bytes::new();
-        let rr = http_runtime()
-            .map_err(io_err)?
-            .block_on(Self::request_range(client, url, inner.pos))
-            .map_err(io_err)?;
+        let rr = http_runtime().map_err(io_err)?.block_on(async {
+            match tokio::time::timeout(
+                BLOCK_ON_TIMEOUT,
+                Self::request_range(client, url, inner.pos),
+            )
+            .await
+            {
+                Ok(res) => res.map_err(io_err),
+                Err(_) => Err(io_err("HTTP Range 请求超时(20s)")),
+            }
+        })?;
         if rr.total.is_some() {
             *total_out = rr.total;
         }
@@ -199,6 +228,7 @@ impl Read for HttpSeekableReader {
         if buf.is_empty() {
             return Ok(0);
         }
+        check_aborted()?;
         let mut inner = self.inner.lock().map_err(io_err)?;
 
         // 1) 保证有起点 ≤ pos 的响应流。
@@ -206,6 +236,7 @@ impl Read for HttpSeekableReader {
 
         // 2) 目标位置在当前流内部（200 全量或向前 seek）：丢弃推进。
         while inner.pos > inner.resp_pos {
+            check_aborted()?;
             if inner.pending.is_empty() {
                 match Self::next_chunk(&mut inner)? {
                     Some(b) => inner.pending = b,
@@ -228,6 +259,7 @@ impl Read for HttpSeekableReader {
             }
         }
         while inner.pending.is_empty() {
+            check_aborted()?;
             match Self::next_chunk(&mut inner)? {
                 Some(b) => inner.pending = b,
                 // 正常 EOF（服务端响应体自然结束）。

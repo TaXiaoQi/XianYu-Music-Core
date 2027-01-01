@@ -40,7 +40,9 @@ pub fn run_exclusive_playback(
     bit_perfect: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
     last_error: Arc<Mutex<Option<String>>>,
+    abort: Arc<AtomicBool>,
 ) {
+    crate::player::stream_cache::set_thread_reader_abort(abort.clone());
     // 诊断残留清零：上一会话的死因注解不得泄入本会话
     reset_pipeline_diag();
 
@@ -73,6 +75,7 @@ pub fn run_exclusive_playback(
             bit_perfect,
             running,
             last_error,
+            abort,
         );
         return;
     }
@@ -279,11 +282,13 @@ pub fn run_exclusive_playback(
     );
     // 交叉淡入淡出的共享句柄：时长由 Dart 经运行期命令下发（默认 0 = 只做无缝）
     let crossfade_ms = producer.crossfade_handle();
-    let mut buffered = BufferedSource::new(
+    let mut buffered = BufferedSource::new_tracked_with_abort(
         producer,
         source_sample_rate,
         source_channels,
         total_duration,
+        None,
+        abort.clone(),
     );
 
     // 5. 跳到起始位置
@@ -398,166 +403,217 @@ pub fn run_exclusive_playback(
             }
         )
     };
-    let _ = init_tx.send(Ok((device_name, stream_sample_rate, stream_channels)));
+    if init_tx
+        .send(Ok((device_name, stream_sample_rate, stream_channels)))
+        .is_err()
+    {
+        // 调用方已放弃等待（初始化超时/被替换）：不再进入播放循环，直接收尾释放流
+        running.store(false, Ordering::Relaxed);
+        // SAFETY: lib 为 dlopen 校验过的 AAudio 函数表；stream 指针来自 AAudio 创建接口。
+        unsafe {
+            (lib.stream_request_stop)(stream);
+            (lib.stream_close)(stream);
+        }
+        return;
+    }
 
     // 9. 轮询循环
     let timeout_ns: i64 = 20_000_000; // 20ms
     let bytes_per_sample = device_format.bytes_per_sample();
     // 无缝拼接次数（本地镜像），用于把「已切到下一首」通报给 Dart
     let mut last_transition: u64 = 0;
+    // 预排代次：取消/新的 SetNext/会话结束都会递增，旧准备线程晚到不得覆盖槽位
+    let next_gen = Arc::new(AtomicU64::new(0));
 
-    loop {
-        // 检查命令
-        match cmd_rx.try_recv() {
-            Ok(ExclusiveCommand::Stop) => break,
-            Ok(ExclusiveCommand::Seek {
-                time_secs,
-                is_playing,
-            }) => {
-                // SAFETY: lib 为 dlopen 校验过的 AAudio 函数表；stream 指针来自 AAudio 创建接口且生命周期由调用方管理。
-                let _ = unsafe { (lib.stream_request_pause)(stream) };
-                let seek_res = buffered.try_seek(Duration::from_secs_f64(time_secs));
-                match &seek_res {
-                    Ok(()) => record_pipeline_diag(&format!("seek t={time_secs:.3}s ok=true")),
-                    Err(e) => {
-                        // 超时/失败也排空陈旧块：生产者（含重建路径）稍后补新
-                        // 位置的块，不排空会先回放 seek 前位置的样本。
-                        buffered.drain_stale();
-                        record_pipeline_diag(&format!(
-                            "seek t={time_secs:.3}s ok=false err={e}{}",
-                            cache_diag
-                                .as_ref()
-                                .map(|c| format!(" {}", c.snapshot()))
-                                .unwrap_or_default()
-                        ));
-                    }
-                }
-                if seek_res.is_ok() {
-                    normalizer.reset();
-                    equalizer.reset();
-                    sound_effect.reset();
-                    progress.samples_played.store(
-                        (time_secs * source_sample_rate as f64 * playback_channels as f64) as u64,
-                        Ordering::Relaxed,
-                    );
-                    // 位置已改写到新点，跳过的静音计数要一起清零，
-                    // 否则位置会被上一段的跳过量抬高。
-                    progress.skipped_samples.store(0, Ordering::Relaxed);
-                    visualizer.reset();
-                }
-                is_paused.store(!is_playing, Ordering::Relaxed);
-                if is_playing {
-                    // SAFETY: lib 为 dlopen 校验过的 AAudio 函数表；stream 指针来自 AAudio 创建接口且生命周期由调用方管理。
-                    let _ = unsafe { (lib.stream_request_start)(stream) };
-                }
-            }
-            Ok(ExclusiveCommand::Pause) => {
-                // SAFETY: lib 为 dlopen 校验过的 AAudio 函数表；stream 指针来自 AAudio 创建接口且生命周期由调用方管理。
-                let _ = unsafe { (lib.stream_request_pause)(stream) };
-                is_paused.store(true, Ordering::Relaxed);
-            }
-            Ok(ExclusiveCommand::Resume) => {
-                is_paused.store(false, Ordering::Relaxed);
-                // SAFETY: lib 为 dlopen 校验过的 AAudio 函数表；stream 指针来自 AAudio 创建接口且生命周期由调用方管理。
-                let _ = unsafe { (lib.stream_request_start)(stream) };
-            }
-            Ok(ExclusiveCommand::SetVolume(vol)) => {
-                // Bit-perfect 直出时音量被旁通，仅记录供关闭直出后恢复。
-                user_volume.store(vol.to_bits(), Ordering::Relaxed);
-            }
-            Ok(ExclusiveCommand::SetVolumeBalanceGain(gain)) => {
-                // ReplayGain 目标增益：Normalizer 内部 100ms 渐变防爆音。
-                normalizer_handle.set_target_gain(gain);
-            }
-            Ok(ExclusiveCommand::SetEqualizer(settings)) => {
-                eq_handle.set_settings(settings);
-            }
-            Ok(ExclusiveCommand::SetSoundEffect(settings)) => {
-                sound_effect.set_settings(settings);
-            }
-            Ok(ExclusiveCommand::SetBitPerfect(enabled)) => {
-                bit_perfect.store(enabled, Ordering::Relaxed);
-                if enabled {
-                    // 进入直出：清空 DSP 内部状态，避免关闭直出时的历史中间值。
-                    normalizer.reset();
-                    equalizer.reset();
-                    sound_effect.reset();
-                    if is_paused.load(Ordering::Relaxed) {
-                        // SAFETY: lib 为 dlopen 校验过的 AAudio 函数表；stream 指针来自 AAudio 创建接口且生命周期由调用方管理。
-                        let _ = unsafe { (lib.stream_request_start)(stream) };
-                    }
-                    is_paused.store(false, Ordering::Relaxed);
-                }
-                // 关闭直出：仅恢复绕过的 DSP 链，不改变暂停状态。
-            }
-            Ok(ExclusiveCommand::SetSkipSilence {
-                enabled,
-                threshold_db,
-                keep_ms,
-            }) => {
-                skip_state.apply(enabled, threshold_db, keep_ms);
-                record_pipeline_diag(&format!(
+    'play_loop: loop {
+        if abort.load(Ordering::SeqCst) {
+            break;
+        }
+        // 批量非阻塞取命令：Stop 优先；多条 Seek 合并只保留最新（防连续拖进度饿死 Stop）
+        match crate::player::control_util::drain_command_batch(
+            &cmd_rx,
+            64,
+            |c| matches!(c, ExclusiveCommand::Stop),
+            |c| matches!(c, ExclusiveCommand::Seek { .. }),
+        ) {
+            crate::player::control_util::CommandBatch::Stop => break,
+            crate::player::control_util::CommandBatch::Commands(cmds) => {
+                for cmd in cmds {
+                    match cmd {
+                        ExclusiveCommand::Stop => break 'play_loop,
+                        ExclusiveCommand::Seek {
+                            time_secs,
+                            is_playing,
+                        } => {
+                            // SAFETY: lib 为 dlopen 校验过的 AAudio 函数表；stream 指针来自 AAudio 创建接口且生命周期由调用方管理。
+                            let _ = unsafe { (lib.stream_request_pause)(stream) };
+                            let seek_res = buffered.try_seek(Duration::from_secs_f64(time_secs));
+                            match &seek_res {
+                                Ok(()) => {
+                                    record_pipeline_diag(&format!("seek t={time_secs:.3}s ok=true"))
+                                }
+                                Err(e) => {
+                                    // 超时/失败也排空陈旧块：生产者（含重建路径）稍后补新
+                                    // 位置的块，不排空会先回放 seek 前位置的样本。
+                                    buffered.drain_stale();
+                                    record_pipeline_diag(&format!(
+                                        "seek t={time_secs:.3}s ok=false err={e}{}",
+                                        cache_diag
+                                            .as_ref()
+                                            .map(|c| format!(" {}", c.snapshot()))
+                                            .unwrap_or_default()
+                                    ));
+                                }
+                            }
+                            if seek_res.is_ok() {
+                                normalizer.reset();
+                                equalizer.reset();
+                                sound_effect.reset();
+                                progress.samples_played.store(
+                                    (time_secs
+                                        * source_sample_rate as f64
+                                        * playback_channels as f64)
+                                        as u64,
+                                    Ordering::Relaxed,
+                                );
+                                // 位置已改写到新点，跳过的静音计数要一起清零，
+                                // 否则位置会被上一段的跳过量抬高。
+                                progress.skipped_samples.store(0, Ordering::Relaxed);
+                                visualizer.reset();
+                            }
+                            is_paused.store(!is_playing, Ordering::Relaxed);
+                            if is_playing {
+                                // SAFETY: lib 为 dlopen 校验过的 AAudio 函数表；stream 指针来自 AAudio 创建接口且生命周期由调用方管理。
+                                let _ = unsafe { (lib.stream_request_start)(stream) };
+                            }
+                        }
+                        ExclusiveCommand::Pause => {
+                            // SAFETY: lib 为 dlopen 校验过的 AAudio 函数表；stream 指针来自 AAudio 创建接口且生命周期由调用方管理。
+                            let _ = unsafe { (lib.stream_request_pause)(stream) };
+                            is_paused.store(true, Ordering::Relaxed);
+                        }
+                        ExclusiveCommand::Resume => {
+                            is_paused.store(false, Ordering::Relaxed);
+                            // SAFETY: lib 为 dlopen 校验过的 AAudio 函数表；stream 指针来自 AAudio 创建接口且生命周期由调用方管理。
+                            let _ = unsafe { (lib.stream_request_start)(stream) };
+                        }
+                        ExclusiveCommand::SetVolume(vol) => {
+                            // Bit-perfect 直出时音量被旁通，仅记录供关闭直出后恢复。
+                            user_volume.store(vol.to_bits(), Ordering::Relaxed);
+                        }
+                        ExclusiveCommand::SetVolumeBalanceGain(gain) => {
+                            // ReplayGain 目标增益：Normalizer 内部 100ms 渐变防爆音。
+                            normalizer_handle.set_target_gain(gain);
+                        }
+                        ExclusiveCommand::SetEqualizer(settings) => {
+                            eq_handle.set_settings(settings);
+                        }
+                        ExclusiveCommand::SetSoundEffect(settings) => {
+                            sound_effect.set_settings(settings);
+                        }
+                        ExclusiveCommand::SetBitPerfect(enabled) => {
+                            bit_perfect.store(enabled, Ordering::Relaxed);
+                            if enabled {
+                                // 进入直出：清空 DSP 内部状态，避免关闭直出时的历史中间值。
+                                normalizer.reset();
+                                equalizer.reset();
+                                sound_effect.reset();
+                            }
+                            // 直通只改旁路状态：绝不触碰 is_paused / 启动输出（暂停中改开关不得自动出声）。
+                        }
+                        ExclusiveCommand::SetSkipSilence {
+                            enabled,
+                            threshold_db,
+                            keep_ms,
+                        } => {
+                            skip_state.apply(enabled, threshold_db, keep_ms);
+                            record_pipeline_diag(&format!(
                     "skip_silence enabled={enabled} thr={threshold_db:.1}dB keep={keep_ms}ms"
                 ));
-            }
-            Ok(ExclusiveCommand::SetNext {
-                path,
-                stream_cache_url,
-                stream_cache_headers_json,
-            }) => {
-                // 开解码器是 I/O（本地文件也要读头部），不能在音频线程做：
-                // 丢到后台线程准备，就绪后写进交接槽，预读线程到 EOF 时取用。
-                let slot = next_slot.clone();
-                let skip_state = skip_state.clone();
-                let expect_rate = source_sample_rate;
-                let expect_channels = source_channels;
-                std::thread::spawn(move || {
-                    let headers: Option<std::collections::HashMap<String, String>> =
-                        stream_cache_headers_json
-                            .as_deref()
-                            .and_then(|s| serde_json::from_str(s).ok());
-                    match prepare_next_source(
-                        &path,
-                        stream_cache_url.as_deref(),
-                        headers.as_ref(),
-                        &skip_state,
-                    ) {
-                        Ok(prepared) => {
-                            if crate::player::queue_producer::can_splice(
-                                expect_rate,
-                                expect_channels,
-                                &prepared,
-                            ) {
-                                if let Ok(mut g) = slot.lock() {
-                                    *g = Some(prepared);
-                                }
-                                record_pipeline_diag(&format!("next ready: {path}"));
-                            } else {
-                                // 格式不一致只能普通切歌：不放槽，Dart 走曲终流程
-                                record_pipeline_diag(&format!(
+                        }
+                        ExclusiveCommand::SetNext {
+                            path,
+                            stream_cache_url,
+                            stream_cache_headers_json,
+                        } => {
+                            // 开解码器是 I/O（本地文件也要读头部），不能在音频线程做：
+                            // 丢到后台线程准备，就绪后写进交接槽，预读线程到 EOF 时取用。
+                            let slot = next_slot.clone();
+                            let skip_state = skip_state.clone();
+                            let expect_rate = source_sample_rate;
+                            let expect_channels = source_channels;
+                            let gen = next_gen.fetch_add(1, Ordering::SeqCst) + 1;
+                            let gen_slot = next_gen.clone();
+                            let abort_next = abort.clone();
+                            std::thread::spawn(move || {
+                                let headers: Option<std::collections::HashMap<String, String>> =
+                                    stream_cache_headers_json
+                                        .as_deref()
+                                        .and_then(|s| serde_json::from_str(s).ok());
+                                match prepare_next_source(
+                                    &path,
+                                    stream_cache_url.as_deref(),
+                                    headers.as_ref(),
+                                    &skip_state,
+                                ) {
+                                    Ok(prepared) => {
+                                        if crate::player::queue_producer::can_splice(
+                                            expect_rate,
+                                            expect_channels,
+                                            &prepared,
+                                        ) {
+                                            if gen_slot.load(Ordering::SeqCst) != gen
+                                                || abort_next.load(Ordering::Relaxed)
+                                            {
+                                                record_pipeline_diag(&format!(
+                                                    "next stale drop (superseded): {path}"
+                                                ));
+                                                return;
+                                            }
+                                            if let Ok(mut g) = slot.lock() {
+                                                if gen_slot.load(Ordering::SeqCst) == gen
+                                                    && !abort_next.load(Ordering::Relaxed)
+                                                {
+                                                    *g = Some(prepared);
+                                                    record_pipeline_diag(&format!(
+                                                        "next ready: {path}"
+                                                    ));
+                                                } else {
+                                                    record_pipeline_diag(&format!(
+                                                        "next stale drop (superseded): {path}"
+                                                    ));
+                                                }
+                                            }
+                                        } else {
+                                            // 格式不一致只能普通切歌：不放槽，Dart 走曲终流程
+                                            record_pipeline_diag(&format!(
                                     "next declined (format mismatch {}/{} vs {}/{}): {path}",
                                     prepared.sample_rate,
                                     prepared.channels,
                                     expect_rate,
                                     expect_channels
                                 ));
+                                        }
+                                    }
+                                    Err(e) => {
+                                        record_pipeline_diag(&format!("next prepare failed: {e}"))
+                                    }
+                                }
+                            });
+                        }
+                        ExclusiveCommand::CancelNext => {
+                            next_gen.fetch_add(1, Ordering::SeqCst);
+                            if let Ok(mut g) = next_slot.lock() {
+                                *g = None;
                             }
                         }
-                        Err(e) => record_pipeline_diag(&format!("next prepare failed: {e}")),
+                        ExclusiveCommand::SetCrossfade(ms) => {
+                            crossfade_ms.store(ms as u64, Ordering::Relaxed);
+                            record_pipeline_diag(&format!("crossfade {ms}ms"));
+                        }
                     }
-                });
-            }
-            Ok(ExclusiveCommand::CancelNext) => {
-                if let Ok(mut g) = next_slot.lock() {
-                    *g = None;
                 }
             }
-            Ok(ExclusiveCommand::SetCrossfade(ms)) => {
-                crossfade_ms.store(ms as u64, Ordering::Relaxed);
-                record_pipeline_diag(&format!("crossfade {ms}ms"));
-            }
-            Err(mpsc::TryRecvError::Empty) => {}
-            Err(mpsc::TryRecvError::Disconnected) => break,
         }
 
         // 无缝拼接已发生：进度重定位到新曲起点，并把次数通报给 Dart
@@ -666,43 +722,61 @@ pub fn run_exclusive_playback(
             }
         }
 
-        progress
-            .samples_played
-            .fetch_add(effected.len() as u64, Ordering::Relaxed);
-
-        // 写入 AAudio
-        // SAFETY: lib 为 dlopen 校验过的 AAudio 函数表；stream 指针来自 AAudio 创建接口且生命周期由调用方管理。
-        let frames_written = unsafe {
-            (lib.stream_write)(
-                stream,
-                byte_buf.as_ptr() as *const std::os::raw::c_void,
-                (effected.len() / stream_channels as usize) as i32,
-                timeout_ns,
-            )
-        };
-
-        if frames_written < 0 {
-            // 写入错误，可能是设备断开
-            set_exit_reason!(
-                last_error,
-                format!(
-                    "stream_write错误({} 已播{}样本)",
-                    // SAFETY: lib 为 dlopen 校验过的 AAudio 函数表；stream 指针来自 AAudio 创建接口且生命周期由调用方管理。
-                    unsafe { lib.result_text(frames_written as i32) },
-                    progress.samples_played.load(Ordering::Relaxed)
+        // 循环写入 AAudio：部分写入不丢尾段；进度只按实际写出的帧数累计（写失败/超时不计）。
+        let want_frames = effected.len() / stream_channels as usize;
+        let mut written_frames: usize = 0;
+        let mut write_failed = false;
+        while written_frames < want_frames {
+            if abort.load(Ordering::SeqCst) {
+                break;
+            }
+            // SAFETY: lib 为 dlopen 校验过的 AAudio 函数表；stream 指针来自 AAudio 创建接口；
+            // 指针偏移不超过 byte_buf 长度，剩余帧数 <= want_frames。
+            let n = unsafe {
+                (lib.stream_write)(
+                    stream,
+                    byte_buf
+                        .as_ptr()
+                        .add(written_frames * stream_channels as usize * bytes_per_sample)
+                        as *const std::os::raw::c_void,
+                    (want_frames - written_frames) as i32,
+                    timeout_ns,
                 )
-            );
-            break;
+            };
+            if n < 0 {
+                set_exit_reason!(
+                    last_error,
+                    format!(
+                        "stream_write错误({} 已播{}样本)",
+                        // SAFETY: lib 为 dlopen 校验过的 AAudio 函数表；stream 指针来自 AAudio 创建接口。
+                        unsafe { lib.result_text(n as i32) },
+                        progress.samples_played.load(Ordering::Relaxed)
+                    )
+                );
+                write_failed = true;
+                break;
+            }
+            if n == 0 {
+                // AAudio 写超时（20ms），稍等后重试剩余帧；abort 已在循环头检查
+                thread::sleep(Duration::from_millis(2));
+                continue;
+            }
+            written_frames += n as usize;
         }
-
-        // 如果写入的帧数少于请求的帧数，等待一下
-        if frames_written < (effected.len() / stream_channels as usize) as i64 {
-            thread::sleep(Duration::from_millis(5));
+        if written_frames > 0 {
+            progress.samples_played.fetch_add(
+                (written_frames * stream_channels as usize) as u64,
+                Ordering::Relaxed,
+            );
+        }
+        if write_failed {
+            break;
         }
     }
 
     // 10. 清理。设置 running=false 供 Flutter 检测设备断开/自然结束，
     // 仅在工作线程真正退出时置位（Stop 命令 / USB DAC 拔出 / EOF）。
+    next_gen.fetch_add(1, Ordering::SeqCst);
     running.store(false, Ordering::Relaxed);
     // SAFETY: lib 为 dlopen 校验过的 AAudio 函数表；stream 指针来自 AAudio 创建接口且生命周期由调用方管理。
     unsafe {

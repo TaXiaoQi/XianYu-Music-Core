@@ -1,6 +1,27 @@
 //! 流式临时文件读取器与状态机：包装缓存文件实现 Read+Seek，读取追上下载进度时阻塞等待。
 
 use super::*;
+use std::cell::RefCell;
+
+thread_local! {
+    /// 当前线程绑定的会话取消标志：流缓存读取/seek 阻塞循环据此快速退出。
+    static READER_ABORT: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+}
+
+/// 为当前线程绑定流缓存读取取消标志（音频工作线程与生产者线程启动时调用）。
+pub fn set_thread_reader_abort(flag: Arc<AtomicBool>) {
+    READER_ABORT.with(|cell| *cell.borrow_mut() = Some(flag));
+}
+
+/// 当前线程是否已取消（未绑定取消标志时恒 false）。
+pub fn thread_reader_aborted() -> bool {
+    READER_ABORT.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map(|f| f.load(Ordering::Relaxed))
+            .unwrap_or(false)
+    })
+}
 
 /// 流式临时文件读取器：包装 File，实现 Read + Seek。
 /// 读取位置接近下载进度时阻塞等待，直到数据就绪。
@@ -20,7 +41,17 @@ impl Read for StreamingTempFileReader {
         // post-download 解密等待的超时：解密线程异常终止时避免 read 永久自旋
         let mut pending_since: Option<std::time::Instant> = None;
         const POST_CHECK_WAIT_LIMIT: Duration = Duration::from_secs(30);
+        // 下载进度停滞超时：下载线程异常失联（未置 download_failed）时避免永久等待
+        const STALL_WAIT_LIMIT: Duration = Duration::from_secs(30);
+        let mut stalled_bytes = self.downloaded_bytes.load(Ordering::Relaxed);
+        let mut stalled_since = std::time::Instant::now();
         loop {
+            if thread_reader_aborted() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "流缓存读取已取消（会话停止）",
+                ));
+            }
             // Block reads if post-download QMC check/decryption is pending
             if let Some(ref flag) = self.post_check_pending {
                 if flag.load(Ordering::Relaxed) {
@@ -42,6 +73,10 @@ impl Read for StreamingTempFileReader {
             pending_since = None;
 
             let downloaded = self.downloaded_bytes.load(Ordering::Relaxed);
+            if downloaded > stalled_bytes {
+                stalled_bytes = downloaded;
+                stalled_since = std::time::Instant::now();
+            }
             if self.pos < downloaded {
                 let max_read = (downloaded - self.pos).min(buf.len() as u64) as usize;
                 let n = self.file.read(&mut buf[..max_read])?;
@@ -64,6 +99,12 @@ impl Read for StreamingTempFileReader {
                     },
                 );
                 return Ok(0);
+            }
+            if stalled_since.elapsed() > STALL_WAIT_LIMIT {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "等待下载进度超时（流缓存无进展）",
+                ));
             }
             // 注意：此 read() 在音频回调线程调用（经 rodio Decoder → Source::next()）。
             // 阻塞会导致音频 underrun → 卡音破音。用 3ms 短 sleep 让 cpal 输出缓冲
@@ -158,6 +199,12 @@ impl Seek for StreamingTempFileReader {
         let mut last_bytes = self.downloaded_bytes.load(Ordering::Relaxed);
         let mut last_progress = std::time::Instant::now();
         loop {
+            if thread_reader_aborted() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "流缓存 seek 已取消（会话停止）",
+                ));
+            }
             let downloaded = self.downloaded_bytes.load(Ordering::Relaxed);
             if target < downloaded
                 || self.download_complete.load(Ordering::Relaxed)
