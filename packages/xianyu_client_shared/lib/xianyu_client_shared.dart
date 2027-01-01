@@ -47,3 +47,4 @@ export 'plugin_update_core.dart';
 export 'lyric_model.dart';
 export 'online_quality_probe.dart';
 export 'baka_plugin_manager.dart';
+export 'sync_v3.dart';
