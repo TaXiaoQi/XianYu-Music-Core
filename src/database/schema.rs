@@ -72,6 +72,21 @@ pub fn ensure_base_schema(conn: &Connection) -> Result<(), CoreError> {
     )
     .map_err(|e| e.to_string())?;
 
+    // 封面路径持久索引：缩略图/高清路径与「无图」状态跨重启保留，
+    // 同步查表热路径不再触发 FFI / SQLite / 文件存在性检查。
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS cover_index (
+            song_path TEXT PRIMARY KEY,
+            thumb_path TEXT,
+            full_path TEXT,
+            thumb_state INTEGER NOT NULL DEFAULT 0,
+            full_state INTEGER NOT NULL DEFAULT 0,
+            checked_at INTEGER NOT NULL DEFAULT 0
+        )",
+        [],
+    )
+    .map_err(|e| e.to_string())?;
+
     conn.execute(
         "CREATE TABLE IF NOT EXISTS remote_sources (
             id TEXT PRIMARY KEY, 

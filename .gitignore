@@ -15,3 +15,7 @@
 # Dart shared package local cache / lock
 packages/xianyu_client_shared/.dart_tool/
 packages/xianyu_client_shared/pubspec.lock
+
+# AI 项目记忆文件（仅本地生效，不同步 GitHub）
+/AGENTS.md
+/CLAUDE.md

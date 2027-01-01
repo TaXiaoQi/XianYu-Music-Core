@@ -9,6 +9,7 @@
 // ---- 纯契约（始终编译） ----
 pub mod match_norm; // 歌名/歌手匹配归一化三类规则单点实现
 pub mod recommend; // 每日推荐算法 DSL 模型与纯函数执行单点实现
+pub mod recommend_match; // 发行时间解析与猜你喜欢匹配规则单点实现
 pub mod sync_song_hash; // 歌单同步 song_hash 回退式比较键单点实现
 
 // ---- music_base ----
@@ -46,6 +47,8 @@ pub mod tags;
 // ---- music_library ----
 #[cfg(feature = "music_library")]
 pub mod cloud_meta; // 云端音频头部元数据预探（封面/歌词/时长索引）
+#[cfg(all(feature = "music_library", feature = "database"))]
+pub mod cover_index;
 #[cfg(feature = "music_library")]
 pub mod covers;
 #[cfg(feature = "music_library")]
@@ -55,6 +58,8 @@ pub mod files;
 #[cfg(feature = "music_library")]
 pub mod library;
 #[cfg(feature = "music_library")]
+pub mod library_snapshot;
+#[cfg(feature = "music_library")]
 pub mod palette;
 #[cfg(feature = "music_library")]
 pub mod remote_scanner; // 远端 WebDAV 库扫描/同步（依赖 remote 存储 + music 领域）
@@ -62,6 +67,8 @@ pub mod remote_scanner; // 远端 WebDAV 库扫描/同步（依赖 remote 存储
 pub mod removal; // 曲库移除三档语义/移除计划/回收站（三端共用，平台差异留端侧）
 #[cfg(feature = "music_library")]
 pub mod scanner;
+#[cfg(feature = "music_library")]
+pub mod storage_manager; // 存储空间分类统计与清理（三端共用）
 
 // ---- music_lyrics ----
 #[cfg(feature = "music_lyrics")]
